@@ -37,8 +37,12 @@ android {
             if (!ksPath.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            ndk { abiFilters += listOf("arm64-v8a") }
         }
-        debug { isMinifyEnabled = false }
+        debug {
+            isMinifyEnabled = false
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        }
     }
     androidResources {
         noCompress += "tflite"

@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.io.File
@@ -36,17 +37,25 @@ class MainActivity : AppCompatActivity() {
     private var enhancedBmp: Bitmap? = null
     private var activePresetIdx = 0
     private var activeParams = ImageEnhancer.PRESETS[0]
+    private var modelBlend = 0.4f
+    private var cameraUri: Uri? = null
     private val pool = Executors.newSingleThreadExecutor()
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let { loadFromUri(it) }
     }
 
-    private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp: Bitmap? ->
-        if (bmp != null) {
-            originalBmp = scaleWorking(bmp)
-            runEnhance(activeParams, false)
-        }
+    private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { saved: Boolean ->
+        if (saved) cameraUri?.let { loadFromUri(it) }
+    }
+
+    /** Full-resolution capture into a FileProvider URI; TakePicturePreview only returns a thumbnail. */
+    private fun capturePhoto() {
+        val dir = File(cacheDir, "captures").apply { mkdirs() }
+        val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        cameraUri = uri
+        takePhoto.launch(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actionRow.addView(pillBtn(StudioTheme.t("اختر صورة", "Gallery"), false) { pickImage.launch("image/*") },
             LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(6) })
-        actionRow.addView(pillBtn(StudioTheme.t("كاميرا", "Camera"), false) { takePhoto.launch(null) },
+        actionRow.addView(pillBtn(StudioTheme.t("كاميرا", "Camera"), false) { capturePhoto() },
             LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(6) })
         actionRow.addView(pillBtn(StudioTheme.t("ضبط يدوي", "Tune"), false) { showTuneSheet() },
             LinearLayout.LayoutParams(0, dp(46), 1f))
@@ -176,6 +185,7 @@ class MainActivity : AppCompatActivity() {
     private fun runEnhance(p: EnhanceParams, upscale2x: Boolean) {
         val src = originalBmp ?: return
         statusTv.text = StudioTheme.t("جاري التحسين…", "Enhancing…")
+        val started = System.currentTimeMillis()
         pool.execute {
             // Fast grading pass first, so the before/after slider updates immediately.
             val graded = ImageEnhancer.enhance(src, p, false)
@@ -192,7 +202,18 @@ class MainActivity : AppCompatActivity() {
             if (!upscale2x) return@execute
 
             // Then the on-device model on the final render.
-            val res = runCatching { ModelEnhancer.enhance(this, graded, 2) }
+            val res = runCatching {
+                ModelEnhancer.enhance(this, graded, 2, 2_000_000, modelBlend) { f ->
+                    val elapsed = System.currentTimeMillis() - started
+                    val eta = if (f > 0.03f) (elapsed / f * (1f - f)).toLong() / 1000 else 0L
+                    runOnUiThread {
+                        statusTv.text = StudioTheme.t(
+                            "جاري التحسين… ${(f * 100).toInt()}% • متبقي ~${eta}ث",
+                            "Enhancing… ${(f * 100).toInt()}% • ~${eta}s left"
+                        )
+                    }
+                }
+            }
             runOnUiThread {
                 res.onSuccess { r ->
                     enhancedBmp = r.bitmap
@@ -260,8 +281,12 @@ class MainActivity : AppCompatActivity() {
         addSlider(StudioTheme.t("إزالة الضوضاء (Denoise)", "Denoise"), 0f, 1f, den) { den = it }
         addSlider(StudioTheme.t("الحدة والتفاصيل (Sharpen)", "Sharpen"), 0f, 1.5f, shp) { shp = it }
 
+        var blend = modelBlend
+        addSlider(StudioTheme.t("قوة المحرك (0 = ناعم، 100 = حاد)", "Engine strength (0 = soft, 100 = sharp)"), 0f, 1f, modelBlend) { blend = it }
+
         l.addView(pillBtn(StudioTheme.t("تطبيق التعديلات", "Apply"), true) {
             activeParams = activeParams.copy(exposure = exp, contrast = con, vibrance = vib, warmth = wrm, denoise = den, sharpen = shp)
+            modelBlend = blend
             d.dismiss()
             runEnhance(activeParams, false)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(14) })

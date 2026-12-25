@@ -51,16 +51,31 @@ object ModelEnhancer {
         }
     }
 
-    /** Upscales [src] by 4x, or by 2x when [targetScale] is 2 (4x then a clean downscale). */
+    /**
+     * Upscales [src] by [targetScale], capped to [maxOutputPixels] so one pass stays in seconds.
+     * The model result is blended with a clean bicubic base at [blend]: the model alone over-darkens
+     * and invents edges, the blend keeps the recovered detail without that.
+     */
     fun enhance(
         context: Context,
         src: Bitmap,
         targetScale: Int = 2,
-        maxOutputSide: Int = 2048,
+        maxOutputPixels: Int = 2_000_000,
+        blend: Float = 0.4f,
         onProgress: ((Float) -> Unit)? = null
     ): Result {
         val t0 = System.currentTimeMillis()
-        val work = fit(src, maxOutputSide / OUT_SCALE)
+        val wantW = (src.width * targetScale).coerceAtLeast(1)
+        val wantH = (src.height * targetScale).coerceAtLeast(1)
+        val k = minOf(1f, kotlin.math.sqrt(maxOutputPixels.toFloat() / (wantW.toFloat() * wantH)))
+        val outW = (wantW * k).toInt().coerceAtLeast(1)
+        val outH = (wantH * k).toInt().coerceAtLeast(1)
+        val work = Bitmap.createScaledBitmap(
+            src,
+            (outW / OUT_SCALE).coerceAtLeast(1),
+            (outH / OUT_SCALE).coerceAtLeast(1),
+            true
+        )
         val w = work.width
         val h = work.height
         val itp = interpreter(context)
@@ -116,19 +131,31 @@ object ModelEnhancer {
             }
         }
 
-        val result = if (targetScale >= OUT_SCALE) full else Bitmap.createScaledBitmap(
-            full,
-            (full.width * targetScale / OUT_SCALE).coerceAtLeast(1),
-            (full.height * targetScale / OUT_SCALE).coerceAtLeast(1),
-            true
-        )
+        val model = if (full.width == outW && full.height == outH) full else
+            Bitmap.createScaledBitmap(full, outW, outH, true)
+        val result = if (blend >= 0.999f) model else mix(model, src, outW, outH, blend)
         return Result(result, System.currentTimeMillis() - t0, total)
     }
 
-    private fun fit(src: Bitmap, maxSide: Int): Bitmap {
-        val largest = maxOf(src.width, src.height)
-        if (largest <= maxSide) return src
-        val s = maxSide.toFloat() / largest
-        return Bitmap.createScaledBitmap(src, (src.width * s).toInt(), (src.height * s).toInt(), true)
+    /** Mixes the model result with a clean bicubic upscale of the same source. */
+    private fun mix(model: Bitmap, src: Bitmap, outW: Int, outH: Int, amount: Float): Bitmap {
+        val a = amount.coerceIn(0f, 1f)
+        val base = Bitmap.createScaledBitmap(src, outW, outH, true)
+        val mp = IntArray(outW * outH)
+        val bp = IntArray(outW * outH)
+        model.getPixels(mp, 0, outW, 0, 0, outW, outH)
+        base.getPixels(bp, 0, outW, 0, 0, outW, outH)
+        for (i in mp.indices) {
+            val m = mp[i]
+            val b = bp[i]
+            val r = (((m shr 16) and 0xFF) * a + ((b shr 16) and 0xFF) * (1 - a)).toInt()
+            val g = (((m shr 8) and 0xFF) * a + ((b shr 8) and 0xFF) * (1 - a)).toInt()
+            val bl = ((m and 0xFF) * a + (b and 0xFF) * (1 - a)).toInt()
+            mp[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+        }
+        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        out.setPixels(mp, 0, outW, 0, 0, outW, outH)
+        base.recycle()
+        return out
     }
 }
