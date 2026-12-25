@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private var cameraUri: Uri? = null
     private var lastMillis: Long = 0
     private var strength = 1.0f
+    private var engine = LightRestorer.Engine.NATURAL
     private val pool = Executors.newSingleThreadExecutor()
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -56,6 +57,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         store = HistoryStore(this).apply { load() }
         strength = getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getFloat("strength_v3", 1.0f)
+        engine = LightRestorer.Engine.of(
+            getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getString("engine_v1", "natural")
+        )
         window.statusBarColor = StudioTheme.BG
         window.navigationBarColor = StudioTheme.BG
         showHome()
@@ -109,9 +113,60 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(18); bottomMargin = dp(22)
         })
 
-        l.addView(primary(StudioTheme.t("اختر صورة", "Choose a photo")) { pickImage.launch("image/*") })
+        l.addView(engineRow())
+        l.addView(primary(StudioTheme.t("اختر صورة", "Choose a photo")) { pickImage.launch("image/*") },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(54)).apply { topMargin = dp(10) })
         l.addView(secondary(StudioTheme.t("التقط صورة", "Take a photo")) { capturePhoto() },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply { topMargin = dp(10) })
+    }
+
+    /** The engine picker: a visible choice in Arabic, with each engine's trade-off in one line. */
+    private fun engineRow(): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val prefs = getSharedPreferences("lensstudio_prefs", MODE_PRIVATE)
+        for (e in LightRestorer.Engine.entries) {
+            val selected = e == engine
+            val chip = TextView(this).apply {
+                text = StudioTheme.t(e.labelAr, e.labelEn)
+                textSize = 14f
+                gravity = Gravity.CENTER
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (selected) StudioTheme.BG else StudioTheme.INK)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(22).toFloat()
+                    setColor(if (selected) StudioTheme.ACCENT else StudioTheme.PANEL)
+                }
+                setOnClickListener {
+                    if (engine != e) {
+                        engine = e
+                        prefs.edit().putString("engine_v1", e.id).apply()
+                        val src = originalBmp
+                        if (src != null) rerunWithEngine(src) else showHome()
+                    }
+                }
+            }
+            row.addView(chip, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) })
+        }
+        return row
+    }
+
+    /** Switch engine on a photo already open: no re-import, the same source is rendered again. */
+    private fun rerunWithEngine(src: Bitmap) {
+        showProcessing(0, 2)
+        val started = System.currentTimeMillis()
+        pool.execute {
+            val task = LightRestorer.Task()
+            lightTask = task
+            val res = LightRestorer.restore(src, strength, engine, task) { f ->
+                val elapsed = System.currentTimeMillis() - started
+                val eta = if (f > 0.05f) ((elapsed / f) * (1 - f) / 1000).toLong() else 0L
+                runOnUiThread { showProcessing((f * 100).toInt().coerceIn(0, 99), eta) }
+            }
+            lastMillis = System.currentTimeMillis() - started
+            runOnUiThread {
+                if (res == null) showHome() else { enhancedBmp = res.bitmap; showResult() }
+            }
+        }
     }
 
     private fun showProcessing(percent: Int, etaSeconds: Long) {
@@ -208,7 +263,7 @@ class MainActivity : AppCompatActivity() {
 
             val task = LightRestorer.Task()
             lightTask = task
-            val res = LightRestorer.restore(decoded, strength, task) { f ->
+            val res = LightRestorer.restore(decoded, strength, engine, task) { f ->
                 val elapsed = System.currentTimeMillis() - started
                 val eta = if (f > 0.05f) ((elapsed / f) * (1 - f) / 1000).toLong() else 0L
                 runOnUiThread { showProcessing((f * 100).toInt().coerceIn(0, 99), eta) }

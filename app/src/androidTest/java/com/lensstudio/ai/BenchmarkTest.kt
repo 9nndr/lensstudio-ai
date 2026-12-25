@@ -82,7 +82,7 @@ class BenchmarkTest {
         val res = LightRestorer.restore(bmp, 1f)
         val ms = System.currentTimeMillis() - t0
         val t1 = System.currentTimeMillis()
-        LightRestorer.restore(bmp, 1f, null, forceDenoise = true)
+        LightRestorer.restore(bmp, 1f, forceDenoise = true)
         val fullMs = System.currentTimeMillis() - t1
         val rt = Runtime.getRuntime()
         Log.i(

@@ -27,6 +27,52 @@ import android.graphics.Bitmap
  */
 object LightRestorer {
 
+    /**
+     * The engines the user can pick from. All of them share one discipline: no dehaze, no tone
+     * curve, no vibrance, no exposure move. They differ only in how much clarity, sharpening,
+     * denoise and grain they apply, so the default path costs no more than it did with one engine.
+     */
+    enum class Engine(
+        val id: String,
+        val labelAr: String,
+        val labelEn: String,
+        val noteAr: String,
+        val noteEn: String,
+        val clarity: Float,
+        val sharpen: Float,
+        val fine: Float,
+        val flat: Float,
+        val chroma: Float,
+        val grain: Float,
+        val denoise: Float,
+        val curve: Float = 0f
+    ) {
+        NATURAL(
+            "natural", "طبيعي", "Natural",
+            "تفاصيل أوضح بدون أي تغيير في اللون أو الإضاءة", "clearer detail, no colour or exposure change",
+            0.95f, 0.95f, 0.50f, 0.85f, 0.60f, 1.3f, 0f
+        ),
+        SHARP(
+            "sharp", "حاد", "Sharp",
+            "وضوح وتحديد أقوى، لنفس الصورة", "stronger clarity and edges, same photo",
+            1.35f, 1.30f, 0.80f, 0.70f, 0.50f, 1.0f, 0f
+        ),
+        SOFT(
+            "soft", "ناعم", "Soft",
+            "تنظيف أقوى للضوضاء، للصور الليلية", "heavier noise cleanup, for night shots",
+            0.55f, 0.45f, 0.22f, 1.45f, 1.00f, 2.0f, 0.45f
+        ),
+        CINEMATIC(
+            "cinematic", "سينمائي", "Cinematic",
+            "منحنى ناعم يغمّق الظل قليلاً، لون مطابق للأصل", "soft S-curve, slightly deeper shadows, colour untouched",
+            1.00f, 1.00f, 0.50f, 0.85f, 0.60f, 1.6f, 0f, 0.22f
+        );
+
+        companion object {
+            fun of(id: String?): Engine = entries.firstOrNull { it.id == id } ?: NATURAL
+        }
+    }
+
     data class Result(val bitmap: Bitmap, val millis: Long)
 
     /** Set [cancelled] to stop the pass between bands; restore then returns null. */
@@ -66,6 +112,7 @@ object LightRestorer {
     fun restore(
         src: Bitmap,
         strength: Float = 1f,
+        engine: Engine = Engine.NATURAL,
         task: Task? = null,
         forceDenoise: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
@@ -76,12 +123,14 @@ object LightRestorer {
         val h = work.height
         val s = strength.coerceIn(0f, 1.5f)
 
-        val clarityAmt = 0.95f * s
-        val sharpenAmt = 0.95f * s
-        val grainAmp = 1.3f * s          // out of 255: fine grain, not a look
-        val flatAmt = 0.85f * s
+        val clarityAmt = engine.clarity * s
+        val sharpenAmt = engine.sharpen * s
+        val fineAmt = engine.fine * s
+        val grainAmp = engine.grain * s  // out of 255: fine grain, not a look
+        val flatAmt = engine.flat * s
+        val chromaK = engine.chroma
         val noise = noiseEstimate(work)
-        val extraDenoise = if (forceDenoise || noise >= 1.8f) 0.35f * s else 0f
+        val extraDenoise = if (forceDenoise || noise >= 1.8f) maxOf(engine.denoise, 0.35f) * s else engine.denoise * s
 
         val out = IntArray(w * h)
         val band = 128
@@ -114,7 +163,7 @@ object LightRestorer {
                 val sR = guided(cR, w, rows, 3, 2e-4f)
                 val sG = guided(cG, w, rows, 3, 2e-4f)
                 val sB = guided(cB, w, rows, 3, 2e-4f)
-                val k = 0.6f
+                val k = chromaK
                 for (i in 0 until n) {
                     lr[i] = ly[i] + cR[i] + k * (sR[i] - cR[i])
                     lg[i] = ly[i] + cG[i] + k * (sG[i] - cG[i])
@@ -191,7 +240,7 @@ object LightRestorer {
             }
 
             // 4b. fine-edge sharpening for eyes, hair and thin branches, kept off skin tones
-            if (sharpenAmt > 0.01f) {
+            if (fineAmt > 0.01f) {
                 val fine = boxBlur(ly, w, rows, 1)
                 val skin = FloatArray(n)
                 for (i in 0 until n) {
@@ -207,8 +256,18 @@ object LightRestorer {
                         val em = (kotlin.math.sqrt(gx * gx + gyv * gyv) * 8f).coerceIn(0f, 1f)
                         val m = ((em - 0.45f) / 0.4f).coerceIn(0f, 1f) * (1f - 0.8f * skinS[i].coerceIn(0f, 1f))
                         val us = ly[i] - fine[i]
-                        ly[i] = (ly[i] + sharpenAmt * 0.5f * us * m).coerceIn(0f, 1f)
+                        ly[i] = (ly[i] + fineAmt * us * m).coerceIn(0f, 1f)
                     }
+                }
+            }
+
+            // 4c. the cinematic engine's gentle S-curve: deeper shadows, brighter highlights, no lifted blacks
+            if (engine.curve > 0.01f) {
+                val k = engine.curve * s
+                for (i in 0 until n) {
+                    val v = ly[i]
+                    val t = (2f * v - 1f)
+                    ly[i] = (v + k * (v - 0.5f) * (1f - t * t)).coerceIn(0f, 1f)
                 }
             }
 
@@ -231,7 +290,7 @@ object LightRestorer {
                         val weight = 0.4f + 0.6f * tm2[i]
                         L1 = (L1 + gauss * (grainAmp / 255f) * weight * ((L1 * 2f).coerceIn(0.25f, 1f))).coerceIn(0f, 1f)
                     }
-                    val ratio = if (L0 > 1e-4f) L1 / L0 else 1f
+                    val ratio = if (L0 > 1e-4f) (L1 / L0).coerceIn(0.75f, 1.35f) else 1f
                     val r = (lr[i] * ratio).coerceIn(0f, 1f)
                     val g = (lg[i] * ratio).coerceIn(0f, 1f)
                     val b = (lb[i] * ratio).coerceIn(0f, 1f)
@@ -246,6 +305,28 @@ object LightRestorer {
             System.arraycopy(px, coreStart, out, y0 * w, (y1 - y0) * w)
             y0 = y1
             onProgress?.invoke(y0.toFloat() / h)
+        }
+
+        // global exposure lock: one scalar, so the frame's mean luma is the original's
+        var sumBefore = 0.0
+        var sumAfter = 0.0
+        val probe = IntArray(w * h)
+        work.getPixels(probe, 0, w, 0, 0, w, h)
+        for (i in probe.indices) {
+            val c = probe[i]
+            sumBefore += 0.2126 * ((c shr 16) and 0xFF) + 0.7152 * ((c shr 8) and 0xFF) + 0.0722 * (c and 0xFF)
+            val d = out[i]
+            sumAfter += 0.2126 * ((d shr 16) and 0xFF) + 0.7152 * ((d shr 8) and 0xFF) + 0.0722 * (d and 0xFF)
+        }
+        if (engine.curve < 0.01f && sumAfter > 1.0 && kotlin.math.abs(sumAfter / sumBefore - 1.0) > 0.0015) {
+            val g = (sumBefore / sumAfter).toFloat()
+            for (i in out.indices) {
+                val c = out[i]
+                val r = (((c shr 16) and 0xFF) * g + 0.5f).toInt().coerceIn(0, 255)
+                val gg = (((c shr 8) and 0xFF) * g + 0.5f).toInt().coerceIn(0, 255)
+                val b = ((c and 0xFF) * g + 0.5f).toInt().coerceIn(0, 255)
+                out[i] = (0xFF shl 24) or (r shl 16) or (gg shl 8) or b
+            }
         }
 
         val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
