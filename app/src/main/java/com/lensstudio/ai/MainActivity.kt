@@ -64,7 +64,8 @@ class MainActivity : AppCompatActivity() {
         window.navigationBarColor = StudioTheme.BG
         // Deterministic path for the emulator check: process a bundled photo through the real
         // decode -> engine -> result flow. Invisible unless the extra is passed.
-        val demo = intent?.getBooleanExtra("demo_photo", false) == true
+        val demo = intent?.getBooleanExtra("demo_photo", false) == true ||
+            intent?.getStringExtra("demo_photo") == "true"
         val demoBmp = if (demo) loadAsset("demo_before.jpg") else null
         if (demoBmp != null) {
             originalBmp = demoBmp

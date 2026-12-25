@@ -145,7 +145,7 @@ def main():
 
     print("== deterministic result-screen check")
     adb("shell", "am", "force-stop", PKG)
-    adb("shell", "am", "start", "-W", "-n", ACT, "-e", "demo_photo", "true")
+    adb("shell", "am", "start", "-W", "-n", ACT, "--ez", "demo_photo", "true")
     time.sleep(2)
     nodes = ui_nodes()
     reached = False
