@@ -1,7 +1,9 @@
 package com.lensstudio.ai
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.util.Log
+import android.graphics.Bitmap
+import android.util.LogFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
@@ -63,6 +65,22 @@ class BenchmarkTest {
                     .put("peak_kb", peakKb())
             )
         }
+        // 12MP timing for the default light path: what the button actually costs on a big photo.
+        val base = BitmapFactory.decodeStream(testAssets.open("bench/gt_1015.png"))
+        val big = Bitmap.createScaledBitmap(base, 4000, 3000, true)
+        LightRestorer.restore(big, 1f)
+        val t2 = System.currentTimeMillis()
+        val light = LightRestorer.restore(big, 1f)
+        val lightMs = System.currentTimeMillis() - t2
+        val timing = JSONObject()
+            .put("kind", "light12mp")
+            .put("input", "${big.width}x${big.height}")
+            .put("ms", lightMs)
+            .put("out", "${light.bitmap.width}x${light.bitmap.height}")
+        rows.put(timing)
+        Log.i("BENCH", timing.toString())
+        Log.i("BENCH", rows.toString(2))
+
         File(out, "bench.json").writeText(rows.toString(2))
     }
 
