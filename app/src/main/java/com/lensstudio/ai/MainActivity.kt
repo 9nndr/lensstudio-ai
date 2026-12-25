@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,7 +41,7 @@ class MainActivity : AppCompatActivity() {
     private var enhancedBmp: Bitmap? = null
     private var cameraUri: Uri? = null
     private var lastMillis: Long = 0
-    private var strength = 1.0f
+    private var strength = 0.75f
     private val pool = Executors.newSingleThreadExecutor()
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -54,7 +55,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = HistoryStore(this).apply { load() }
-        strength = getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getFloat("strength", 1f)
+        strength = getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getFloat("strength_v2", 0.75f)
         window.statusBarColor = StudioTheme.BG
         window.navigationBarColor = StudioTheme.BG
         showHome()
@@ -292,16 +293,30 @@ class MainActivity : AppCompatActivity() {
     private fun showSettings() {
         val l = newRoot()
         l.addView(tv(StudioTheme.t("الإعدادات", "Settings"), 26f, StudioTheme.INK, true))
-        l.addView(tv(
+        val label = tv(
             StudioTheme.t("قوة المعالجة: ${(strength * 100).toInt()}%", "Processing strength: ${(strength * 100).toInt()}%"),
             14f, StudioTheme.MUTED
-        ).apply { setPadding(0, dp(16), 0, dp(8)) })
-        l.addView(primary(StudioTheme.t("قوة كاملة", "Full strength")) { setStrength(1f) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))
-        l.addView(secondary(StudioTheme.t("قوة 75%", "75%")) { setStrength(0.75f) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply { topMargin = dp(8) })
-        l.addView(secondary(StudioTheme.t("قوة 50%", "50%")) { setStrength(0.5f) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply { topMargin = dp(8) })
+        ).apply { setPadding(0, dp(16), 0, dp(8)) }
+        l.addView(label)
+        val bar = SeekBar(this).apply {
+            max = 100
+            progress = (strength * 100).toInt()
+            setPadding(0, dp(4), 0, dp(4))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    val v = (value.coerceIn(0, 100)) / 100f
+                    strength = v
+                    label.text = StudioTheme.t("قوة المعالجة: ${value}%", "Processing strength: ${value}%")
+                    if (fromUser) getSharedPreferences("lensstudio_prefs", MODE_PRIVATE)
+                        .edit().putFloat("strength_v2", v).apply()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        l.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        l.addView(tv(StudioTheme.t("الافتراضي 75%، وتقدر ترفعها لـ 100%", "Default 75%, and you can push it to 100%"), 12f, StudioTheme.MUTED)
+            .apply { setPadding(0, 0, 0, dp(14)) })
         l.addView(secondary(StudioTheme.t("رجوع", "Back")) { showHome() },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply { topMargin = dp(18) })
     }
