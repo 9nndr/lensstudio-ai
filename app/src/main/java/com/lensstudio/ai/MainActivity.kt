@@ -104,10 +104,17 @@ class MainActivity : AppCompatActivity() {
         l.addView(gap2, LinearLayout.LayoutParams(1, 0, 0.5f))
 
         val hero = BeforeAfterView(this).apply {
-            val demo = ImageEnhancer.createDemoBitmap(720, 520)
-            beforeBitmap = demo
-            afterBitmap = demo
-            split = 0.5f
+            val before = loadAsset("demo_before.jpg")
+            val after = loadAsset("demo_after.jpg")
+            if (before != null && after != null) {
+                beforeBitmap = before
+                afterBitmap = after
+            } else {
+                val demo = ImageEnhancer.createDemoBitmap(720, 520)
+                beforeBitmap = demo
+                afterBitmap = demo
+            }
+            split = 0.45f
         }
         l.addView(hero, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2.2f).apply {
             topMargin = dp(18); bottomMargin = dp(22)
@@ -237,6 +244,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ---------------------------------------------------------------- actions
+
+    /** A real before/after pair shipped in assets, so the first screen shows the actual gain. */
+    private fun loadAsset(name: String): Bitmap? =
+        runCatching { assets.open(name).use { BitmapFactory.decodeStream(it) } }.getOrNull()
 
     private fun capturePhoto() {
         val dir = File(cacheDir, "captures").apply { mkdirs() }

@@ -194,6 +194,27 @@ def main():
         results["steps"]["enhance_after_pick"] = status_text(nodes)
         results["steps"]["photo_picked"] = picked
         if not picked:
+            # the picker shows thumbnails with no text: tap the largest clickable node inside it
+            best = None
+            for n in nodes:
+                if n["pkg"] != "com.android.documentsui":
+                    continue
+                b = n.get("bounds")
+                if not b:
+                    continue
+                x1, y1, x2, y2 = b
+                area = (x2 - x1) * (y2 - y1)
+                if area < 20000:
+                    continue
+                if best is None or area > best[0]:
+                    best = (area, (x1 + x2) // 2, (y1 + y2) // 2)
+            if best is not None:
+                adb("shell", "input", "tap", str(best[1]), str(best[2]))
+                time.sleep(3)
+                nodes = ui_nodes()
+                if any(("النتيجة" in n["text"]) or ("Result" in n["text"]) for n in nodes if n["pkg"] == PKG):
+                    picked = True
+        if not picked:
             results["warnings"].append(
                 "the system photo picker opened but the harness could not select the test photo")
             nodes = ensure_app()
