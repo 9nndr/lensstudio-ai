@@ -43,6 +43,38 @@ class BenchmarkTest {
         run("48mp-file", big)
     }
 
+    /**
+     * Writes the engine's output for known inputs so the numbers measured on the host prototype can
+     * be recomputed from the Kotlin build and compared: the port has to match, not drift.
+     */
+    @Test
+    fun parityOutputs() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val assets = inst.context.assets
+        val dir = java.io.File(inst.targetContext.filesDir, "bench")
+        dir.mkdirs()
+        for (name in listOf("gt_1015", "gt_1039")) {
+            val src = assets.open("bench/$name.png").use { BitmapFactory.decodeStream(it) } ?: continue
+            val t0 = System.currentTimeMillis()
+            val res = LightRestorer.restore(src, 0.75f) ?: continue
+            val ms = System.currentTimeMillis() - t0
+            java.io.FileOutputStream(java.io.File(dir, "parity_${name}_s075.png")).use {
+                res.bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            Log.i(
+                "BENCH",
+                JSONObject()
+                    .put("kind", "parity")
+                    .put("name", name)
+                    .put("in", "${src.width}x${src.height}")
+                    .put("out", "${res.bitmap.width}x${res.bitmap.height}")
+                    .put("strength", 0.75)
+                    .put("ms", ms)
+                    .toString()
+            )
+        }
+    }
+
     private fun run(name: String, bmp: Bitmap) {
         val noise = LightRestorer.noiseEstimate(bmp)
         LightRestorer.restore(bmp, 1f)
