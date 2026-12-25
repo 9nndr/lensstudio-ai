@@ -187,23 +187,23 @@ class MainActivity : AppCompatActivity() {
         statusTv.text = StudioTheme.t("جاري التحسين…", "Enhancing…")
         val started = System.currentTimeMillis()
         pool.execute {
-            // Fast grading pass first, so the before/after slider updates immediately.
-            val graded = ImageEnhancer.enhance(src, p, false)
-            runOnUiThread {
-                compareView.afterBitmap = graded
-                enhancedBmp = graded
-                if (!upscale2x) {
+            if (!upscale2x) {
+                // Default path: light 1x restoration. No exposure, contrast or white-balance change.
+                val light = LightRestorer.restore(src)
+                runOnUiThread {
+                    enhancedBmp = light.bitmap
+                    compareView.afterBitmap = light.bitmap
                     statusTv.text = StudioTheme.t(
-                        "معاينة سريعة (${graded.width}×${graded.height})",
-                        "Quick preview (${graded.width}×${graded.height})"
+                        "تم (${light.bitmap.width}×${light.bitmap.height} • ${light.millis}ms)",
+                        "Done (${light.bitmap.width}×${light.bitmap.height} • ${light.millis}ms)"
                     )
                 }
+                return@execute
             }
-            if (!upscale2x) return@execute
 
-            // Then the on-device model on the final render.
+            // Optional 2x pass: the model on a capped output, blended with a clean base.
             val res = runCatching {
-                ModelEnhancer.enhance(this, graded, 2, 2_000_000, modelBlend) { f ->
+                ModelEnhancer.enhance(this, src, 2, 2_000_000, modelBlend) { f ->
                     val elapsed = System.currentTimeMillis() - started
                     val eta = if (f > 0.03f) (elapsed / f * (1f - f)).toLong() / 1000 else 0L
                     runOnUiThread {
@@ -219,14 +219,11 @@ class MainActivity : AppCompatActivity() {
                     enhancedBmp = r.bitmap
                     compareView.afterBitmap = r.bitmap
                     statusTv.text = StudioTheme.t(
-                        "تحسين بالموديل (${r.bitmap.width}×${r.bitmap.height} • ${r.millis}ms)",
-                        "Model enhance (${r.bitmap.width}×${r.bitmap.height} • ${r.millis}ms)"
+                        "تحسين ×2 (${r.bitmap.width}×${r.bitmap.height} • ${r.millis}ms)",
+                        "2x enhance (${r.bitmap.width}×${r.bitmap.height} • ${r.millis}ms)"
                     )
                 }.onFailure {
-                    statusTv.text = StudioTheme.t(
-                        "تعذر تشغيل المحرك، المعاينة فقط",
-                        "Model failed, preview only"
-                    )
+                    statusTv.text = StudioTheme.t("تعذر تشغيل المحرك", "Model failed")
                 }
             }
         }
