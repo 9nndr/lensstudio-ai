@@ -47,6 +47,11 @@ object LightRestorer {
         val denoise: Float,
         val curve: Float = 0f
     ) {
+        AUTO(
+            "auto", "تلقائي", "Auto",
+            "يحلل الصورة ويختار بنفسه: تفاصيل أوضح، ونظافة للبشرة والعينين", "reads the photo and adapts: cleaner skin, crisper eyes",
+            0.95f, 0.95f, 0.50f, 0.85f, 0.60f, 1.3f, 0f
+        ),
         NATURAL(
             "natural", "طبيعي", "Natural",
             "تفاصيل أوضح بدون أي تغيير في اللون أو الإضاءة", "clearer detail, no colour or exposure change",
@@ -74,6 +79,13 @@ object LightRestorer {
     }
 
     data class Result(val bitmap: Bitmap, val millis: Long)
+
+    /** What the auto engine decided for this photo, and the portrait gates it derived. */
+    private data class Plan(
+        val clarity: Float, val sharpen: Float, val fine: Float,
+        val flat: Float, val chroma: Float, val grain: Float, val denoise: Float,
+        val portrait: Boolean
+    )
 
     /** Set [cancelled] to stop the pass between bands; restore then returns null. */
     class Task {
@@ -115,6 +127,7 @@ object LightRestorer {
         engine: Engine = Engine.NATURAL,
         task: Task? = null,
         forceDenoise: Boolean = false,
+        face: android.graphics.RectF? = null,
         onProgress: ((Float) -> Unit)? = null
     ): Result? {
         val t0 = System.currentTimeMillis()
@@ -123,14 +136,18 @@ object LightRestorer {
         val h = work.height
         val s = strength.coerceIn(0f, 1.5f)
 
-        val clarityAmt = engine.clarity * s
-        val sharpenAmt = engine.sharpen * s
-        val fineAmt = engine.fine * s
-        val grainAmp = engine.grain * s  // out of 255: fine grain, not a look
-        val flatAmt = engine.flat * s
-        val chromaK = engine.chroma
+        val plan = if (engine == Engine.AUTO) planFor(work, face != null) else Plan(
+            engine.clarity, engine.sharpen, engine.fine, engine.flat,
+            engine.chroma, engine.grain, engine.denoise, false
+        )
+        val clarityAmt = plan.clarity * s
+        val sharpenAmt = plan.sharpen * s
+        val fineAmt = plan.fine * s
+        val grainAmp = plan.grain * s  // out of 255: fine grain, not a look
+        val flatAmt = plan.flat * s
+        val chromaK = plan.chroma
         val noise = noiseEstimate(work)
-        val extraDenoise = if (forceDenoise || noise >= 1.8f) maxOf(engine.denoise, 0.35f) * s else engine.denoise * s
+        val extraDenoise = if (forceDenoise || noise >= 1.8f) maxOf(plan.denoise, 0.35f) * s else plan.denoise * s
 
         val out = IntArray(w * h)
         val band = 128
@@ -149,7 +166,8 @@ object LightRestorer {
                 val y1 = minOf(h, y0 + band)
                 processBand(
                     work, w, h, out, y0, y1, overlap, task, engine, s,
-                    clarityAmt, sharpenAmt, fineAmt, grainAmp, flatAmt, chromaK, extraDenoise
+                    clarityAmt, sharpenAmt, fineAmt, grainAmp, flatAmt, chromaK, extraDenoise,
+                    plan.portrait, face
                 )
                 onProgress?.invoke(done.incrementAndGet().toFloat() / bandCount)
             })
@@ -197,7 +215,8 @@ object LightRestorer {
         work: Bitmap, w: Int, h: Int, out: IntArray, y0: Int, y1: Int, overlap: Int,
         task: Task?, engine: Engine, s: Float,
         clarityAmt: Float, sharpenAmt: Float, fineAmt: Float, grainAmp: Float,
-        flatAmt: Float, chromaK: Float, extraDenoise: Float
+        flatAmt: Float, chromaK: Float, extraDenoise: Float, portrait: Boolean,
+        face: android.graphics.RectF?
     ) {
         val top = (y0 - overlap).coerceAtLeast(0)
         val bottom = (y1 + overlap).coerceAtMost(h)
@@ -228,6 +247,64 @@ object LightRestorer {
                 lr[i] = ly[i] + cR[i] + k * (sR[i] - cR[i])
                 lg[i] = ly[i] + cG[i] + k * (sG[i] - cG[i])
                 lb[i] = ly[i] + cB[i] + k * (sB[i] - cB[i])
+            }
+        }
+
+        // portrait path: only inside a detected face, never on a guess
+        if (portrait && face != null) {
+            val cx = (face.left + face.right) * 0.5f
+            val cy = (face.top + face.bottom) * 0.5f
+            val rx = (face.width() * 0.62f).coerceAtLeast(1f)
+            val ry = (face.height() * 0.72f).coerceAtLeast(1f)
+            val skin = FloatArray(n)
+            for (yy in 0 until rows) {
+                val gy = (top + yy).toFloat()
+                val dy = (gy - cy) / ry
+                for (xx in 0 until w) {
+                    val i = yy * w + xx
+                    val dx = (xx - cx) / rx
+                    val inside = 1f - (dx * dx + dy * dy)
+                    if (inside <= 0f) continue
+                    val r = lr[i]; val g = lg[i]; val b = lb[i]
+                    val mx = maxOf(r, g, b); val mn = minOf(r, g, b)
+                    val sat = if (mx > 1e-4f) (mx - mn) / mx else 0f
+                    val cb = -0.168736f * r - 0.331264f * g + 0.5f * b + 0.5f
+                    val cr = 0.5f * r - 0.418688f * g - 0.081312f * b + 0.5f
+                    val isSkin = cb > 0.32f && cb < 0.50f && cr > 0.53f && cr < 0.66f &&
+                            r > g && g > b && sat > 0.12f && sat < 0.52f &&
+                            ly[i] > 0.10f && ly[i] < 0.90f
+                    if (isSkin) skin[i] = inside.coerceIn(0f, 1f)
+                }
+            }
+            val skinS = boxBlur(skin, w, rows, 2)
+            val soft = boxBlur(ly, w, rows, 2)
+            val grad = FloatArray(n)
+            for (yy in 0 until rows) {
+                for (xx in 0 until w) {
+                    val i = yy * w + xx
+                    val xm = xx.coerceIn(1, w - 2); val ym = yy.coerceIn(1, rows - 2)
+                    val gx = ly[ym * w + xm + 1] - ly[ym * w + xm - 1]
+                    val gyv = ly[(ym + 1) * w + xm] - ly[(ym - 1) * w + xm]
+                    grad[i] = (kotlin.math.sqrt(gx * gx + gyv * gyv) * 8f).coerceIn(0f, 1f)
+                }
+            }
+            val darkFeat = FloatArray(n)
+            for (i in 0 until n) {
+                val d = ((0.40f - ly[i]) / 0.22f).coerceIn(0f, 1f)
+                darkFeat[i] = d * (grad[i] / 0.18f).coerceIn(0f, 1f)
+            }
+            for (i in 0 until n) {
+                val m = skinS[i]
+                if (m <= 0.01f) continue
+                val smoothW = 0.6f * s * m * (1f - 0.85f * darkFeat[i])
+                ly[i] = (ly[i] + (soft[i] - ly[i]) * smoothW).coerceIn(0f, 1f)
+            }
+            val fineRef = boxBlur(ly, w, rows, 1)
+            for (i in 0 until n) {
+                val m = skinS[i] * darkFeat[i]
+                if (m <= 0.01f) continue
+                val us = ly[i] - fineRef[i]
+                ly[i] = (ly[i] + us * 1.6f * s * m * (grad[i] / 0.20f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
             }
         }
 
@@ -377,6 +454,36 @@ object LightRestorer {
             (src.height * scale).toInt().coerceAtLeast(1),
             true
         )
+    }
+
+    /**
+     * What the auto engine decides for this photo: a small preview pass, then a parameter set.
+     * Portrait work is only ever enabled when a face was actually detected.
+     */
+    private fun planFor(bmp: Bitmap, hasFace: Boolean): Plan {
+        val w = 256
+        val h = (bmp.height.toLong() * w / bmp.width).toInt().coerceAtLeast(8)
+        val small = Bitmap.createScaledBitmap(bmp, w, h, true)
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (small !== bmp) small.recycle()
+        val y = FloatArray(w * h)
+        for (i in y.indices) {
+            val c = px[i]
+            y[i] = (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f
+        }
+        val blur = boxBlur(y, w, h, 2)
+        var hp = 0f
+        for (i in y.indices) hp += kotlin.math.abs(y[i] - blur[i])
+        val localContrast = hp / y.size
+        val noise = localContrast * 255f
+        var clarity = 0.95f
+        if (localContrast < 0.012f) clarity = 1.15f
+        var denoise = 0f
+        var chroma = 0.60f
+        var flat = 0.85f
+        if (noise > 4.0f) { denoise = 0.35f; chroma = 0.90f; flat = 1.10f }
+        return Plan(clarity, 0.95f, 0.50f, flat, chroma, 1.3f, denoise, hasFace)
     }
 
     /** Texture mask from the local high-pass: 0 on flat areas, 1 where there is detail. */

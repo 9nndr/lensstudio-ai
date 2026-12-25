@@ -42,7 +42,7 @@ class MainActivity : AppCompatActivity() {
     private var cameraUri: Uri? = null
     private var lastMillis: Long = 0
     private var strength = 1.0f
-    private var engine = LightRestorer.Engine.NATURAL
+    private var engine = LightRestorer.Engine.AUTO
     private val pool = Executors.newSingleThreadExecutor()
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -58,7 +58,7 @@ class MainActivity : AppCompatActivity() {
         store = HistoryStore(this).apply { load() }
         strength = getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getFloat("strength_v3", 1.0f)
         engine = LightRestorer.Engine.of(
-            getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getString("engine_v1", "natural")
+            getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getString("engine_v2", "auto")
         )
         window.statusBarColor = StudioTheme.BG
         window.navigationBarColor = StudioTheme.BG
@@ -158,7 +158,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     if (engine != e) {
                         engine = e
-                        prefs.edit().putString("engine_v1", e.id).apply()
+                        prefs.edit().putString("engine_v2", e.id).apply()
                         val src = originalBmp
                         if (src != null) rerunWithEngine(src) else showHome()
                     }
@@ -176,7 +176,8 @@ class MainActivity : AppCompatActivity() {
         pool.execute {
             val task = LightRestorer.Task()
             lightTask = task
-            val res = LightRestorer.restore(src, strength, engine, task) { f ->
+            val face = if (engine == LightRestorer.Engine.AUTO) FaceGate.detect(this, src) else null
+            val res = LightRestorer.restore(src, strength, engine, task, face = face) { f ->
                 val elapsed = System.currentTimeMillis() - started
                 val eta = if (f > 0.05f) ((elapsed / f) * (1 - f) / 1000).toLong() else 0L
                 runOnUiThread { showProcessing((f * 100).toInt().coerceIn(0, 99), eta) }
@@ -226,8 +227,9 @@ class MainActivity : AppCompatActivity() {
         top.addView(textPill(StudioTheme.t("رجوع", "Back")) { showHome() })
         l.addView(top)
 
-        l.addView(tv(StudioTheme.t("لحظتك، أفضل", "Your moment, just better"), 26f, StudioTheme.INK, true)
-            .apply { setPadding(0, dp(10), 0, dp(14)) })
+        l.addView(tv(StudioTheme.t("النتيجة", "Result"), 24f, StudioTheme.INK, true)
+            .apply { setPadding(0, dp(10), 0, dp(10)) })
+        l.addView(engineRow().apply { setPadding(0, 0, 0, dp(10)) })
 
         compareView = BeforeAfterView(this).apply {
             beforeBitmap = originalBmp
@@ -286,7 +288,8 @@ class MainActivity : AppCompatActivity() {
 
             val task = LightRestorer.Task()
             lightTask = task
-            val res = LightRestorer.restore(decoded, strength, engine, task) { f ->
+            val face = if (engine == LightRestorer.Engine.AUTO) FaceGate.detect(this, decoded) else null
+            val res = LightRestorer.restore(decoded, strength, engine, task, face = face) { f ->
                 val elapsed = System.currentTimeMillis() - started
                 val eta = if (f > 0.05f) ((elapsed / f) * (1 - f) / 1000).toLong() else 0L
                 runOnUiThread { showProcessing((f * 100).toInt().coerceIn(0, 99), eta) }
