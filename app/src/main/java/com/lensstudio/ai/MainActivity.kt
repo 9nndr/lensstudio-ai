@@ -116,8 +116,10 @@ class MainActivity : AppCompatActivity() {
             }
             split = 0.45f
         }
-        l.addView(hero, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2.2f).apply {
-            topMargin = dp(18); bottomMargin = dp(22)
+        // a fixed share of the screen, so a short phone cannot push the primary action off-screen
+        val heroHeight = (resources.displayMetrics.heightPixels * 0.34f).toInt().coerceIn(dp(180), dp(420))
+        l.addView(hero, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, heroHeight).apply {
+            topMargin = dp(14); bottomMargin = dp(16)
         })
 
         l.addView(engineRow())
