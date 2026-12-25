@@ -299,6 +299,20 @@ object LightRestorer {
                 val smoothW = 0.6f * s * m * (1f - 0.85f * darkFeat[i])
                 ly[i] = (ly[i] + (soft[i] - ly[i]) * smoothW).coerceIn(0f, 1f)
             }
+            // face shadow lift: measured +4 of 255 on the face, highlight held above 0.86
+            var faceSum = 0f
+            var faceCount = 0
+            for (i in 0 until n) if (skinS[i] > 0.5f) { faceSum += ly[i]; faceCount++ }
+            if (faceCount > 50) {
+                val faceMed = faceSum / faceCount
+                for (i in 0 until n) {
+                    val m = skinS[i]
+                    if (m <= 0.01f) continue
+                    val shadow = ((faceMed - ly[i]) / 0.20f).coerceIn(0f, 1f) *
+                            ((0.86f - ly[i]) / 0.12f).coerceIn(0f, 1f)
+                    ly[i] = (ly[i] + 0.10f * s * m * shadow).coerceIn(0f, 1f)
+                }
+            }
             val fineRef = boxBlur(ly, w, rows, 1)
             for (i in 0 until n) {
                 val m = skinS[i] * darkFeat[i]
