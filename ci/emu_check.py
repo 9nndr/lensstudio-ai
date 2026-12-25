@@ -143,6 +143,40 @@ def main():
         results["fatal"].append("home screen did not render the LensStudio AI header")
     results["steps"]["hero_present"] = bool(texts)
 
+    print("== deterministic result-screen check")
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACT, "-e", "demo_photo", "true")
+    time.sleep(2)
+    nodes = ui_nodes()
+    reached = False
+    for _ in range(40):
+        nodes = ui_nodes()
+        if any(("النتيجة" in n["text"]) or ("Result" in n["text"]) for n in nodes if n["pkg"] == PKG):
+            reached = True
+            break
+        time.sleep(1.5)
+    results["steps"]["result_screen_reached"] = reached
+    if not reached:
+        results["fatal"].append("the engine never produced a result screen for the bundled photo")
+    else:
+        shot(f"api{API}_04_result.png")
+        st = status_text(nodes)
+        results["steps"]["result_status"] = st
+        if not re.search(r"ث|\bs\b|تم", st):
+            results["warnings"].append("the result screen did not show the measured time")
+        chip = find(nodes, r"^حاد$|^Sharp$", prefer_pkg=PKG)
+        if chip is None:
+            results["warnings"].append("engine chips were not found on the result screen")
+        else:
+            tap(chip)
+            time.sleep(4)
+            nodes = ui_nodes()
+            ok = any(("النتيجة" in n["text"]) or ("Result" in n["text"]) for n in nodes if n["pkg"] == PKG)
+            results["steps"]["engine_switch_ok"] = ok
+            if not ok:
+                results["warnings"].append("switching engine on an open photo did not return a result screen")
+            shot(f"api{API}_05_engine_switched.png")
+
     print("== pick a photo from the gallery")
     gallery = find(nodes, r"اختر صورة|Gallery", prefer_pkg=PKG)
     if gallery is None:

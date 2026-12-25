@@ -62,7 +62,16 @@ class MainActivity : AppCompatActivity() {
         )
         window.statusBarColor = StudioTheme.BG
         window.navigationBarColor = StudioTheme.BG
-        showHome()
+        // Deterministic path for the emulator check: process a bundled photo through the real
+        // decode -> engine -> result flow. Invisible unless the extra is passed.
+        val demo = intent?.getBooleanExtra("demo_photo", false) == true
+        val demoBmp = if (demo) loadAsset("demo_before.jpg") else null
+        if (demoBmp != null) {
+            originalBmp = demoBmp
+            rerunWithEngine(demoBmp)
+        } else {
+            showHome()
+        }
     }
 
     // ---------------------------------------------------------------- screens
