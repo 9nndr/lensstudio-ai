@@ -44,10 +44,14 @@ class BenchmarkTest {
     }
 
     private fun run(name: String, bmp: Bitmap) {
+        val noise = LightRestorer.noiseEstimate(bmp)
         LightRestorer.restore(bmp, 1f)
         val t0 = System.currentTimeMillis()
         val res = LightRestorer.restore(bmp, 1f)
         val ms = System.currentTimeMillis() - t0
+        val t1 = System.currentTimeMillis()
+        LightRestorer.restore(bmp, 1f, null, forceDenoise = true)
+        val fullMs = System.currentTimeMillis() - t1
         val rt = Runtime.getRuntime()
         Log.i(
             "BENCH",
@@ -56,6 +60,9 @@ class BenchmarkTest {
                 .put("in", "${bmp.width}x${bmp.height}")
                 .put("out", res?.bitmap?.let { "${it.width}x${it.height}" } ?: "null")
                 .put("ms", ms)
+                .put("fullDenoiseMs", fullMs)
+                .put("noise", (Math.round(noise * 100) / 100.0))
+                .put("gated", noise < 1.8f)
                 .put("heapUsedMb", (rt.totalMemory() - rt.freeMemory()) / 1048576)
                 .put("heapMaxMb", rt.maxMemory() / 1048576)
                 .toString()

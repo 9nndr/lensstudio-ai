@@ -29,6 +29,25 @@ object LightRestorer {
     /** Working cap: above this the photo is downscaled before processing. */
     const val MAX_PIXELS = 12_000_000
 
+    /** Rough noise level of the photo: mean absolute high-pass on a 256px-wide preview. */
+    fun noiseEstimate(bmp: Bitmap): Float {
+        val w = 256
+        val h = (bmp.height.toLong() * w / bmp.width).toInt().coerceAtLeast(8)
+        val small = Bitmap.createScaledBitmap(bmp, w, h, true)
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (small !== bmp) small.recycle()
+        val y = FloatArray(w * h)
+        for (i in 0 until w * h) {
+            val c = px[i]
+            y[i] = 0.299f * ((c shr 16) and 0xFF) + 0.587f * ((c shr 8) and 0xFF) + 0.114f * (c and 0xFF)
+        }
+        val blur = boxBlur(y, w, h, 1)
+        var sum = 0f
+        for (i in y.indices) sum += kotlin.math.abs(y[i] - blur[i])
+        return sum / y.size
+    }
+
     /** The inSampleSize that keeps a decoded photo inside [maxPixels]. */
     fun sampleSizeFor(w: Int, h: Int, maxPixels: Int = MAX_PIXELS): Int {
         var sample = 1
@@ -40,6 +59,7 @@ object LightRestorer {
         src: Bitmap,
         strength: Float = 1f,
         task: Task? = null,
+        forceDenoise: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): Result? {
         val t0 = System.currentTimeMillis()
@@ -48,7 +68,10 @@ object LightRestorer {
         val h = work.height
         val out = IntArray(w * h)
         val s = strength.coerceIn(0f, 1.5f)
-        val denoise = 0.35f * s
+        // A clean photo has nothing to denoise: measure it once, then skip that pass entirely.
+        val noise = noiseEstimate(work)
+        val clean = !forceDenoise && noise < 1.8f
+        val denoise = if (clean) 0f else 0.35f * s
         val detail = 0.32f * s
         val grainSigma = 2.2f * s
 
@@ -129,7 +152,9 @@ object LightRestorer {
                     seed = seed * 1664525 + 1013904223
                     val u3 = ((seed ushr 8) and 0xFFFF) / 65535f
                     val gaussian = (u1 + u2 + u3 - 1.5f) * 2f
-                    y[i] = (y[i] + gaussian * grainSigma).coerceIn(0f, 255f)
+                    // grain follows texture: full where there is detail, about 40% on flat walls and skin
+                    val texture = kotlin.math.abs(d[i]).coerceAtMost(6f) / 6f
+                    y[i] = (y[i] + gaussian * grainSigma * (0.4f + 0.6f * texture)).coerceIn(0f, 255f)
                 }
             }
 
