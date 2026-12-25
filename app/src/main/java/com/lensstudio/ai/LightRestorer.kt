@@ -363,9 +363,6 @@ object LightRestorer {
 
         val coreStart = (y0 - top) * w
         System.arraycopy(px, coreStart, out, y0 * w, (y1 - y0) * w)
-
-        val coreStart = (y0 - top) * w
-        System.arraycopy(px, coreStart, out, y0 * w, (y1 - y0) * w)
     }
 
     // --- helpers -------------------------------------------------------------------------------
