@@ -167,8 +167,7 @@ jobs:
             gradle assembleDebug assembleDebugAndroidTest --no-daemon
             adb install -r app/build/outputs/apk/debug/app-debug.apk
             adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w -e class com.lensstudio.ai.BenchmarkTest \
-              com.lensstudio.ai.test/androidx.test.runner.AndroidJUnitRunner || true
+            adb shell am instrument -w -e class com.lensstudio.ai.BenchmarkTest com.lensstudio.ai.test/androidx.test.runner.AndroidJUnitRunner
             adb logcat -d -s BENCH:I | tail -40
             mkdir -p bench
             for f in $(adb shell run-as com.lensstudio.ai ls files/bench | tr -d '\r'); do adb exec-out run-as com.lensstudio.ai cat "files/bench/$f" > "bench/$f"; done
