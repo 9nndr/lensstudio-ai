@@ -130,6 +130,10 @@ jobs:
 
   benchmark:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [30, 34]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -149,10 +153,10 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Filter vs model benchmark (API 30)
+      - name: Band pipeline benchmark
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 30
+          api-level: ${{ matrix.api-level }}
           target: default
           arch: x86_64
           profile: pixel_5
@@ -170,7 +174,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark
+          name: benchmark-api${{ matrix.api-level }}
           path: bench/
 
   release:
