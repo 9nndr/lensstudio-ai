@@ -81,8 +81,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        top.addView(iconButton("⚙") { showSettings() })
-        top.addView(iconButton("☰") { showHistory() })
+        top.addView(textPill(StudioTheme.t("الإعدادات", "Settings")) { showSettings() })
+        top.addView(textPill(StudioTheme.t("السجل", "Recent")) { showHistory() })
         val spacer = View(this)
         top.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
         top.addView(tv("LensStudio", 15f, StudioTheme.MUTED, true))
@@ -148,7 +148,7 @@ class MainActivity : AppCompatActivity() {
         top.addView(tv(StudioTheme.t("النتيجة", "Result"), 16f, StudioTheme.MUTED, true))
         val sp = View(this)
         top.addView(sp, LinearLayout.LayoutParams(0, 1, 1f))
-        top.addView(iconButton("↩") { showHome() })
+        top.addView(textPill(StudioTheme.t("رجوع", "Back")) { showHome() })
         l.addView(top)
 
         l.addView(tv(StudioTheme.t("لحظتك، أفضل", "Your moment, just better"), 26f, StudioTheme.INK, true)
@@ -338,13 +338,16 @@ class MainActivity : AppCompatActivity() {
         setOnClickListener { onClick() }
     }
 
-    private fun iconButton(glyph: String, onClick: () -> Unit): TextView = TextView(this).apply {
-        text = glyph
-        textSize = 16f
+    private fun textPill(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+        text = label
+        textSize = 12.5f
         gravity = Gravity.CENTER
         setTextColor(StudioTheme.MUTED)
-        background = GradientDrawable().apply { setColor(StudioTheme.PANEL); cornerRadius = dp(20).toFloat() }
-        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) }
+        background = GradientDrawable().apply { setColor(StudioTheme.PANEL); cornerRadius = dp(18).toFloat() }
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply {
+            marginEnd = dp(8)
+            setPadding(dp(14), 0, dp(14), 0)
+        }
         setOnClickListener { onClick() }
     }
 
