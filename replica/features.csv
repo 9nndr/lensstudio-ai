@@ -1,0 +1,18 @@
+feature,area,priority,original,clone,notes
+Interactive Before/After split slider,Editor,must,yes,yes,Draggable vertical divider with grip handle and BEFORE/AI labels
+One-tap AI Auto Enhance,Enhancement,must,yes,yes,On-device auto exposure + denoise + sharpening + vibrance pipeline
+Noise reduction (Denoise),Enhancement,must,yes,yes,Edge-preserving smoothing filter in pure Kotlin
+Detail & sharpness boost,Enhancement,must,yes,yes,Unsharp mask convolution filter
+Natural color & tone restoration,Enhancement,must,yes,yes,Auto-contrast stretch + vibrance + warmth grading
+Scene presets (Landscape/Arch/Product/Portrait/Night),Editor,should,yes,yes,Tuned parameter profiles matching lensai.pro hero tabs
+Manual fine-tune sliders,Editor,should,yes,yes,Sharpness / Denoise / Exposure / Contrast / Vibrance / Warmth
+2x AI Upscale export,Export,should,yes,yes,Filtered bicubic-style 2x scaling with crisp post-sharpen
+Pick photo from gallery,Input,must,yes,yes,Android SAF / GetContent picker
+Capture photo from camera,Input,should,yes,yes,TakePicturePreview / camera intent
+Save enhanced photo (JPEG/PNG + quality),Export,must,yes,yes,Saves directly to MediaStore Pictures/LensStudio
+Share enhanced photo,Export,should,yes,yes,Android share sheet via FileProvider / MediaStore URI
+Dark studio UI (#101110 + #d3f36b lime accent),Design,must,yes,yes,Measured directly from lensai.pro/static/css/site.css
+Arabic RTL & English localization,UX,should,yes,yes,Instant direction & label switching
+Local enhancement history,Storage,should,yes,yes,Saves recent entries in JSON + thumbnails
+Optional custom AI API endpoint,Backend,could,no,yes,User can plug in their own server/Replicate URL later
+Paid server subscription / promo codes,Billing,could,yes,skip,Intentionally removed for user's own unlimited free app

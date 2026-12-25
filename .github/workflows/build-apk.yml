@@ -1,0 +1,134 @@
+name: Build & Release LensStudio AI
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version_code: ${{ steps.version.outputs.version_code }}
+      version_name: ${{ steps.version.outputs.version_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Write release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64}" ]; then echo "KEYSTORE_B64 secret is missing"; exit 1; fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Assemble signed release
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Read version and signature from the built APK
+        id: version
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          AAPT="$(ls "$ANDROID_HOME"/build-tools/*/aapt | sort -V | tail -1)"
+          APKSIGNER="$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          BADGING="$("$AAPT" dump badging "$APK" | head -1)"
+          VC="$(printf '%s' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")"
+          VN="$(printf '%s' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          echo "versionCode=$VC versionName=$VN"
+          echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VN" >> "$GITHUB_OUTPUT"
+          "$APKSIGNER" verify --print-certs "$APK" | head -6
+          md5sum "$APK"
+          stat -c '%s bytes' "$APK"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: lensstudio-ai-apk
+          path: app/build/outputs/apk/release/app-release.apk
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [30, 34]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lensstudio-ai-apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Emulator checks
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            set -euo pipefail
+            mkdir -p screenshots
+            python3 ci/emu_check.py "${{ matrix.api-level }}"
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-api${{ matrix.api-level }}
+          path: screenshots/
+
+  release:
+    needs: [ build, test ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: lensstudio-ai-apk
+
+      - name: Publish immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VC: ${{ needs.build.outputs.version_code }}
+          VN: ${{ needs.build.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          TAG="v${VN}-${VC}"
+          mv app-release.apk lensstudio-ai.apk
+          if git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
+            echo "refusing to overwrite a published build: tag $TAG already exists; bump versionCode"
+            exit 1
+          fi
+          gh release create "$TAG" lensstudio-ai.apk \
+            --title "LensStudio AI $VN (versionCode $VC)" \
+            --notes "Signed release built from commit $GITHUB_SHA. Verified on API 30 and API 34 emulators before publishing. Installs over earlier builds signed with the same key."

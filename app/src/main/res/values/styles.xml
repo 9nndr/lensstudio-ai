@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.LensStudio" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#101110</item>
+        <item name="android:navigationBarColor">#101110</item>
+        <item name="android:windowBackground">#101110</item>
+    </style>
+</resources>
