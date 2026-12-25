@@ -39,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private var activeParams = ImageEnhancer.PRESETS[0]
     private var modelBlend = 0.4f
     private var cameraStrength = 1.0f
+    private var lightTask: LightRestorer.Task? = null
     private var cameraUri: Uri? = null
     private val pool = Executors.newSingleThreadExecutor()
 
@@ -160,8 +161,8 @@ class MainActivity : AppCompatActivity() {
         statusTv.text = StudioTheme.t("جاري تحميل الصورة…", "Loading image…")
         pool.execute {
             runCatching {
-                contentResolver.openInputStream(uri)?.use { ins ->
-                    val decoded = BitmapFactory.decodeStream(ins) ?: return@execute
+                contentResolver.openInputStream(uri)?.use {
+                    val decoded = decodeSampled(uri) ?: return@execute
                     val scaled = scaleWorking(decoded)
                     originalBmp = scaled
                     runOnUiThread {
@@ -175,12 +176,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun scaleWorking(bmp: Bitmap): Bitmap {
-        val maxSide = 1280
-        val largest = maxOf(bmp.width, bmp.height)
-        if (largest <= maxSide) return bmp
-        val s = maxSide.toFloat() / largest
-        return Bitmap.createScaledBitmap(bmp, (bmp.width * s).toInt(), (bmp.height * s).toInt(), true)
+    private fun scaleWorking(bmp: Bitmap): Bitmap = bmp
+
+    /** Decodes at a sample size that keeps the working bitmap inside the app's memory budget. */
+    private fun decodeSampled(uri: Uri, maxPixels: Int = LightRestorer.MAX_PIXELS): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val sample = LightRestorer.sampleSizeFor(bounds.outWidth, bounds.outHeight, maxPixels)
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
     }
 
     private fun runEnhance(p: EnhanceParams, upscale2x: Boolean) {
@@ -189,15 +194,32 @@ class MainActivity : AppCompatActivity() {
         val started = System.currentTimeMillis()
         pool.execute {
             if (!upscale2x) {
-                // Default path: light 1x restoration. No exposure, contrast or white-balance change.
-                val light = LightRestorer.restore(src, cameraStrength)
+                val task = LightRestorer.Task()
+                lightTask = task
                 runOnUiThread {
-                    enhancedBmp = light.bitmap
-                    compareView.afterBitmap = light.bitmap
-                    statusTv.text = StudioTheme.t(
-                        "تم (${light.bitmap.width}×${light.bitmap.height} • ${light.millis}ms)",
-                        "Done (${light.bitmap.width}×${light.bitmap.height} • ${light.millis}ms)"
-                    )
+                    statusTv.text = StudioTheme.t("جاري المعالجة… 0%", "Processing… 0%")
+                    statusTv.setOnClickListener { task.cancelled = true }
+                }
+                val light = LightRestorer.restore(src, cameraStrength, task) { f ->
+                    runOnUiThread {
+                        statusTv.text = StudioTheme.t(
+                            "جاري المعالجة… ${(f * 100).toInt()}% • اضغط للإلغاء",
+                            "Processing… ${(f * 100).toInt()}% • tap to cancel"
+                        )
+                    }
+                }
+                runOnUiThread {
+                    statusTv.setOnClickListener(null)
+                    if (light == null) {
+                        statusTv.text = StudioTheme.t("تم الإلغاء", "Cancelled")
+                    } else {
+                        enhancedBmp = light.bitmap
+                        compareView.afterBitmap = light.bitmap
+                        statusTv.text = StudioTheme.t(
+                            "تم (${light.bitmap.width}×${light.bitmap.height} • ${light.millis}ms)",
+                            "Done (${light.bitmap.width}×${light.bitmap.height} • ${light.millis}ms)"
+                        )
+                    }
                 }
                 return@execute
             }
