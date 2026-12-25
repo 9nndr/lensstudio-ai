@@ -65,7 +65,7 @@ object LightRestorer {
 
     fun restore(
         src: Bitmap,
-        strength: Float = 0.75f,
+        strength: Float = 1f,
         task: Task? = null,
         forceDenoise: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
@@ -135,6 +135,31 @@ object LightRestorer {
                 for (i in 0 until n) ly[i] += flatAmt * (sm[i] - ly[i]) * (1f - tm[i])
             }
 
+            // 2b. JPEG 8x8 block edges: smooth across them, but only where there is no texture
+            if (flatAmt > 0.01f) {
+                val tmD = textureMask(ly, w, rows)
+                val copy = ly.copyOf()
+                for (yy in 0 until rows) {
+                    val gy = top + yy
+                    val rowEdge = (gy % 8 == 0) || (gy % 8 == 7)
+                    for (xx in 0 until w) {
+                        val i = yy * w + xx
+                        if (tmD[i] > 0.5f) continue
+                        val colEdge = (xx % 8 == 0) || (xx % 8 == 7)
+                        if (colEdge) {
+                            val l = copy[yy * w + (xx - 1).coerceIn(0, w - 1)]
+                            val r = copy[yy * w + (xx + 1).coerceIn(0, w - 1)]
+                            ly[i] = copy[i] * 0.6f + ((l + copy[i] + r) / 3f) * 0.4f
+                        }
+                        if (rowEdge) {
+                            val u = copy[(yy - 1).coerceIn(0, rows - 1) * w + xx]
+                            val d = copy[(yy + 1).coerceIn(0, rows - 1) * w + xx]
+                            ly[i] = ly[i] * 0.6f + ((u + ly[i] + d) / 3f) * 0.4f
+                        }
+                    }
+                }
+            }
+
             // 3. clarity: mid-frequency contrast where there is structure
             if (clarityAmt > 0.01f) {
                 val base = guided(ly, w, rows, 8, 1e-2f)
@@ -161,6 +186,28 @@ object LightRestorer {
                         m *= ((ly[i] - 0.06f) / 0.10f).coerceIn(0f, 1f)
                         val us = ly[i] - soft[i]
                         ly[i] = (ly[i] + sharpenAmt * us * m).coerceIn(0f, 1f)
+                    }
+                }
+            }
+
+            // 4b. fine-edge sharpening for eyes, hair and thin branches, kept off skin tones
+            if (sharpenAmt > 0.01f) {
+                val fine = boxBlur(ly, w, rows, 1)
+                val skin = FloatArray(n)
+                for (i in 0 until n) {
+                    skin[i] = if (lr[i] - lb[i] > 0.08f && lr[i] > lg[i] && lg[i] > lb[i] && ly[i] > 0.18f) 1f else 0f
+                }
+                val skinS = boxBlur(skin, w, rows, 3)
+                for (yy in 0 until rows) {
+                    for (xx in 0 until w) {
+                        val i = yy * w + xx
+                        val xm = xx.coerceIn(1, w - 2); val ym = yy.coerceIn(1, rows - 2)
+                        val gx = ly[ym * w + xm + 1] - ly[ym * w + xm - 1]
+                        val gyv = ly[(ym + 1) * w + xm] - ly[(ym - 1) * w + xm]
+                        val em = (kotlin.math.sqrt(gx * gx + gyv * gyv) * 8f).coerceIn(0f, 1f)
+                        val m = ((em - 0.45f) / 0.4f).coerceIn(0f, 1f) * (1f - 0.8f * skinS[i].coerceIn(0f, 1f))
+                        val us = ly[i] - fine[i]
+                        ly[i] = (ly[i] + sharpenAmt * 0.5f * us * m).coerceIn(0f, 1f)
                     }
                 }
             }

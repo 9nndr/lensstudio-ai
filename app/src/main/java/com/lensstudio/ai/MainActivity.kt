@@ -41,7 +41,7 @@ class MainActivity : AppCompatActivity() {
     private var enhancedBmp: Bitmap? = null
     private var cameraUri: Uri? = null
     private var lastMillis: Long = 0
-    private var strength = 0.75f
+    private var strength = 1.0f
     private val pool = Executors.newSingleThreadExecutor()
 
     private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = HistoryStore(this).apply { load() }
-        strength = getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getFloat("strength_v2", 0.75f)
+        strength = getSharedPreferences("lensstudio_prefs", MODE_PRIVATE).getFloat("strength_v3", 1.0f)
         window.statusBarColor = StudioTheme.BG
         window.navigationBarColor = StudioTheme.BG
         showHome()
@@ -308,14 +308,14 @@ class MainActivity : AppCompatActivity() {
                     strength = v
                     label.text = StudioTheme.t("قوة المعالجة: ${value}%", "Processing strength: ${value}%")
                     if (fromUser) getSharedPreferences("lensstudio_prefs", MODE_PRIVATE)
-                        .edit().putFloat("strength_v2", v).apply()
+                        .edit().putFloat("strength_v3", v).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
         l.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
-        l.addView(tv(StudioTheme.t("الافتراضي 75%، وتقدر ترفعها لـ 100%", "Default 75%, and you can push it to 100%"), 12f, StudioTheme.MUTED)
+        l.addView(tv(StudioTheme.t("الافتراضي 100%، وتقدر تخففها لـ 75%", "Default 100%, and you can ease it back to 75%"), 12f, StudioTheme.MUTED)
             .apply { setPadding(0, 0, 0, dp(14)) })
         l.addView(secondary(StudioTheme.t("رجوع", "Back")) { showHome() },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply { topMargin = dp(18) })
