@@ -37,7 +37,8 @@ android {
             if (!ksPath.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            ndk { abiFilters += listOf("arm64-v8a") }
+            // Shipped APK is arm64 only; CI test builds pass -Puniversal to add x86_64 for the emulator.
+            ndk { abiFilters += if (project.hasProperty("universal")) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a") }
         }
         debug {
             isMinifyEnabled = false

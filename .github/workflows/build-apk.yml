@@ -39,7 +39,23 @@ jobs:
           if [ -z "${KEYSTORE_B64}" ]; then echo "KEYSTORE_B64 secret is missing"; exit 1; fi
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
 
-      - name: Assemble signed release
+      - name: Assemble universal release for emulator checks
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease -Puniversal --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk universal-release.apk
+
+      - name: Upload universal APK for the emulator jobs
+        uses: actions/upload-artifact@v4
+        with:
+          name: lensstudio-ai-apk-universal
+          path: universal-release.apk
+
+      - name: Assemble signed release (arm64 only)
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -82,7 +98,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: lensstudio-ai-apk
+          name: lensstudio-ai-apk-universal
+          path: .
 
       - name: Enable KVM
         run: |
@@ -102,7 +119,7 @@ jobs:
           script: |
             set -euo pipefail
             mkdir -p screenshots
-            python3 ci/emu_check.py "${{ matrix.api-level }}"
+            APK=universal-release.apk python3 ci/emu_check.py "${{ matrix.api-level }}"
 
       - name: Upload screenshots
         if: always()
