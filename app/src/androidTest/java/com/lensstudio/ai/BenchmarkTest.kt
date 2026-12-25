@@ -21,10 +21,12 @@ class BenchmarkTest {
 
     @Test
     fun compareFilterAgainstModel() {
-        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        val testAssets = inst.context.assets
         val out = File(ctx.filesDir, "bench").apply { mkdirs() }
         val rows = JSONArray()
-        val names = ctx.assets.list("bench")?.filter { it.startsWith("lr_") }?.sorted() ?: emptyList()
+        val names = testAssets.list("bench")?.filter { it.startsWith("lr_") }?.sorted() ?: emptyList()
 
         val header = JSONObject()
             .put("engine", ModelEnhancer.describe(ctx))
@@ -34,8 +36,8 @@ class BenchmarkTest {
 
         for (name in names) {
             val id = name.removePrefix("lr_").removeSuffix(".png")
-            val lr = BitmapFactory.decodeStream(ctx.assets.open("bench/$name"))
-            val gt = BitmapFactory.decodeStream(ctx.assets.open("bench/gt_$id.png"))
+            val lr = BitmapFactory.decodeStream(testAssets.open("bench/$name"))
+            val gt = BitmapFactory.decodeStream(testAssets.open("bench/gt_$id.png"))
 
             val t0 = System.currentTimeMillis()
             val graded = ImageEnhancer.enhance(lr, ImageEnhancer.PRESETS[0], false)
@@ -58,10 +60,16 @@ class BenchmarkTest {
                     .put("model_out", "${res.bitmap.width}x${res.bitmap.height}")
                     .put("model_ms", modelMs)
                     .put("tiles", res.tiles)
+                    .put("peak_kb", peakKb())
             )
         }
         File(out, "bench.json").writeText(rows.toString(2))
     }
+
+    private fun peakKb(): Int = runCatching {
+        File("/proc/self/status").readLines().first { it.startsWith("VmHWM") }
+            .split(Regex("\\s+"))[1].toInt()
+    }.getOrDefault(0)
 
     private fun save(dir: File, name: String, bmp: Bitmap) {
         FileOutputStream(File(dir, name)).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
