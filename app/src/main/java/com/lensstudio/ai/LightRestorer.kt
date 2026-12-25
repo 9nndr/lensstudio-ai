@@ -3,25 +3,27 @@ package com.lensstudio.ai
 import android.graphics.Bitmap
 
 /**
- * The default 1x path: a visible camera-style render, not a gentle clean-up.
+ * The default 1x path. Detail only: nothing in this pipeline is allowed to move exposure,
+ * saturation or hue, so original and result are indistinguishable in colour and brightness while
+ * the detail is clearly better.
  *
- * 1. dehaze: dark-channel prior at quarter resolution, blended by strength, then the frame's own
- *    median luma is restored so the dehaze cannot darken the photo;
- * 2. local tone mapping: an edge-preserving base opens the shadows and rolls off the highlights,
- *    and the detail residual is added back with a clamp so strong edges cannot ring;
- * 3. clarity: mid-frequency local contrast gated by a structure mask, so textured cloud and
- *    foliage gain and a smooth sky stays smooth;
- * 4. masked sharpening: small-radius unsharp on a band mask, backed off on the strongest edges
- *    and in deep shadow where only noise lives;
- * 5. texture-aware luminance grain: full where there is texture, about 40% on flat areas;
- * 6. chroma is smoothed before the luma work, and a small vibrance lift is applied last.
+ * 1. chroma clean: chroma is smoothed, luma is not, so colour noise goes and texture stays;
+ * 2. flat-area smoothing: noise and JPEG blocking live where there is no texture, so a small
+ *    edge-preserving smooth is applied there and only there, gated by a texture mask;
+ * 3. clarity: mid-frequency local contrast gated by a structure mask, so textured cloud, foliage
+ *    and rock gain crispness and a smooth sky stays smooth;
+ * 4. masked sharpening: small-radius unsharp on real edges only, backed off on the strongest
+ *    edges (no halos) and in deep shadow (no noise amplification);
+ * 5. texture-aware luminance grain at low amplitude: full where there is texture, about 40% on
+ *    flat areas.
  *
- * Hue and white balance are left alone: the tone work is luminance-only and the RGB is rebuilt by
- * scaling with the luminance ratio, so colour ratios survive.
+ * RGB is rebuilt by scaling with the luminance ratio, which keeps every channel ratio, so hue and
+ * saturation survive the detail work. There is no tone curve, no shadow lift, no highlight
+ * rolloff as a look, no dehaze and no vibrance.
  *
- * The base field and the haze transmission are computed once at quarter resolution and sampled
- * bilinearly; the per-pixel work runs in horizontal bands, so peak memory depends on the image
- * width, not its area. Above [MAX_PIXELS] the photo is downscaled first.
+ * The photo is processed in horizontal bands with enough overlap for the widest radius used, so
+ * peak memory depends on the image width, not its area. Above [MAX_PIXELS] the photo is
+ * downscaled first.
  */
 object LightRestorer {
 
@@ -63,7 +65,7 @@ object LightRestorer {
 
     fun restore(
         src: Bitmap,
-        strength: Float = 1f,
+        strength: Float = 0.75f,
         task: Task? = null,
         forceDenoise: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
@@ -74,82 +76,16 @@ object LightRestorer {
         val h = work.height
         val s = strength.coerceIn(0f, 1.5f)
 
-        // --- global fields at quarter resolution -------------------------------------------------
-        val dw = ((w + 3) / 4).coerceAtLeast(1)
-        val dh = ((h + 3) / 4).coerceAtLeast(1)
-        val small = if (dw * 4 >= w && dh * 4 >= h) work else Bitmap.createScaledBitmap(work, dw, dh, true)
-        val sp = IntArray(dw * dh)
-        small.getPixels(sp, 0, dw, 0, 0, dw, dh)
-        val nS = dw * dh
-        val sR = FloatArray(nS); val sG = FloatArray(nS); val sB = FloatArray(nS)
-        val dark = FloatArray(nS)
-        for (i in 0 until nS) {
-            val c = sp[i]
-            val r = ((c shr 16) and 0xFF) / 255f
-            val g = ((c shr 8) and 0xFF) / 255f
-            val b = (c and 0xFF) / 255f
-            sR[i] = r; sG[i] = g; sB[i] = b
-            dark[i] = minOf(r, g, b)
-        }
-        // atmospheric light: mean colour of the brightest 0.1% of the dark channel
-        val darkMin = minFilter(dark, dw, dh, 3)
-        val order = darkMin.sortedArray()
-        val cut = order[(order.size - 1 - (order.size / 1000).coerceAtLeast(1)).coerceIn(0, order.size - 1)]
-        var aR = 0f; var aG = 0f; var aB = 0f; var aN = 0
-        for (i in 0 until nS) {
-            if (darkMin[i] >= cut) { aR += sR[i]; aG += sG[i]; aB += sB[i]; aN++ }
-        }
-        if (aN == 0) aN = 1
-        aR = (aR / aN).coerceIn(0.35f, 1f)
-        aG = (aG / aN).coerceIn(0.35f, 1f)
-        aB = (aB / aN).coerceIn(0.35f, 1f)
-        val aMax = maxOf(aR, aG, aB)
+        val clarityAmt = 0.95f * s
+        val sharpenAmt = 0.95f * s
+        val grainAmp = 1.3f * s          // out of 255: fine grain, not a look
+        val flatAmt = 0.85f * s
+        val noise = noiseEstimate(work)
+        val extraDenoise = if (forceDenoise || noise >= 1.8f) 0.35f * s else 0f
 
-        // transmission, smoothed so the dehaze cannot mottle a smooth sky
-        val dehazeAmount = 0.55f * s
-        val tMap = FloatArray(nS)
-        for (i in 0 until nS) tMap[i] = (1f - 0.55f * (darkMin[i] / aMax)).coerceIn(0.6f, 1f)
-        val tSmooth = guided(tMap, dw, dh, 6, 2e-3f)
-
-        // exposure match: keep the photo's own median luma through the dehaze
-        val lumaS = FloatArray(nS)
-        for (i in 0 until nS) lumaS[i] = 0.2126f * sR[i] + 0.7152f * sG[i] + 0.0722f * sB[i]
-        val medBefore = median(lumaS)
-        var medAfter = 0f
-        if (dehazeAmount > 0.001f) {
-            val tmp = FloatArray(nS)
-            for (i in 0 until nS) {
-                val t = tSmooth[i]
-                val r = (sR[i] - aR) / t + aR
-                val g = (sG[i] - aG) / t + aG
-                val b = (sB[i] - aB) / t + aB
-                tmp[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b
-            }
-            medAfter = median(tmp)
-        }
-        val gain = if (medAfter > 1e-4f) ((medBefore / medAfter) * (1f + 0.05f * s)).coerceIn(0.85f, 1.6f) else 1f
-
-        // tone-map base of the dehazed luma, quarter resolution
-        val baseSmall = FloatArray(nS)
-        for (i in 0 until nS) {
-            val t = if (dehazeAmount > 0.001f) tSmooth[i] else 1f
-            val r = ((sR[i] - aR) / t + aR) * gain
-            val g = ((sG[i] - aG) / t + aG) * gain
-            val b = ((sB[i] - aB) / t + aB) * gain
-            baseSmall[i] = (0.2126f * r + 0.7152f * g + 0.0722f * b).coerceIn(0f, 1f)
-        }
-        val baseField = guided(baseSmall, dw, dh, 12, 4e-3f)
-
-        // --- per-band work at full resolution ---------------------------------------------------
         val out = IntArray(w * h)
         val band = 128
-        val overlap = 32          // wider than the biggest full-resolution radius (guided 8)
-        val noise = noiseEstimate(work)
-        val denoise = if (!forceDenoise && noise < 1.8f) 0f else 0.35f * s
-        val clarityAmt = 0.85f * s
-        val sharpenAmt = 0.7f * s
-        val grainAmp = 2.6f * s
-
+        val overlap = 24                  // wider than the widest radius used at full resolution
         var y0 = 0
         while (y0 < h) {
             if (task?.cancelled == true) return null
@@ -163,75 +99,47 @@ object LightRestorer {
 
             val lr = FloatArray(n); val lg = FloatArray(n); val lb = FloatArray(n)
             val ly = FloatArray(n)
-            for (yy in 0 until rows) {
-                val gy = (top + yy) / 4f
-                for (xx in 0 until w) {
-                    val i = yy * w + xx
-                    val c = px[i]
-                    var r = ((c shr 16) and 0xFF) / 255f
-                    var g = ((c shr 8) and 0xFF) / 255f
-                    var b = (c and 0xFF) / 255f
-                    if (dehazeAmount > 0.001f) {
-                        val t = bilinear(tSmooth, dw, dh, xx / 4f, gy)
-                        val jr = ((r - aR) / t + aR) * gain
-                        val jg = ((g - aG) / t + aG) * gain
-                        val jb = ((b - aB) / t + aB) * gain
-                        r += dehazeAmount * (jr - r)
-                        g += dehazeAmount * (jg - g)
-                        b += dehazeAmount * (jb - b)
-                    }
-                    lr[i] = r.coerceIn(0f, 1f)
-                    lg[i] = g.coerceIn(0f, 1f)
-                    lb[i] = b.coerceIn(0f, 1f)
-                    ly[i] = 0.2126f * lr[i] + 0.7152f * lg[i] + 0.0722f * lb[i]
-                }
+            for (i in 0 until n) {
+                val c = px[i]
+                lr[i] = ((c shr 16) and 0xFF) / 255f
+                lg[i] = ((c shr 8) and 0xFF) / 255f
+                lb[i] = (c and 0xFF) / 255f
+                ly[i] = 0.2126f * lr[i] + 0.7152f * lg[i] + 0.0722f * lb[i]
             }
 
-            // optional denoise for genuinely noisy photos, before anything amplifies noise
-            if (denoise > 0.01f) {
-                val smooth = edgeAware(ly, w, rows)
-                for (i in 0 until n) ly[i] += denoise * (smooth[i] - ly[i])
-            }
-
-            // chroma clean: smooth chroma only, so colour speckle in shadow goes and detail stays
-            for (pass in 0 until 1) {
+            // 1. chroma clean: smooth chroma, leave luma alone
+            run {
                 val cR = FloatArray(n); val cG = FloatArray(n); val cB = FloatArray(n)
                 for (i in 0 until n) { cR[i] = lr[i] - ly[i]; cG[i] = lg[i] - ly[i]; cB[i] = lb[i] - ly[i] }
-                val sR2 = guided(cR, w, rows, 3, 2e-4f)
-                val sG2 = guided(cG, w, rows, 3, 2e-4f)
-                val sB2 = guided(cB, w, rows, 3, 2e-4f)
-                val k = 0.85f
+                val sR = guided(cR, w, rows, 3, 2e-4f)
+                val sG = guided(cG, w, rows, 3, 2e-4f)
+                val sB = guided(cB, w, rows, 3, 2e-4f)
+                val k = 0.6f
                 for (i in 0 until n) {
-                    lr[i] = ly[i] + cR[i] + k * (sR2[i] - cR[i])
-                    lg[i] = ly[i] + cG[i] + k * (sG2[i] - cG[i])
-                    lb[i] = ly[i] + cB[i] + k * (sB2[i] - cB[i])
+                    lr[i] = ly[i] + cR[i] + k * (sR[i] - cR[i])
+                    lg[i] = ly[i] + cG[i] + k * (sG[i] - cG[i])
+                    lb[i] = ly[i] + cB[i] + k * (sB[i] - cB[i])
                 }
             }
 
-            // local tone mapping: shadow lift and highlight rolloff on the base, clamped detail back
-            for (yy in 0 until rows) {
-                val gy = (top + yy) / 4f
-                for (xx in 0 until w) {
-                    val i = yy * w + xx
-                    val base = bilinear(baseField, dw, dh, xx / 4f, gy).coerceIn(0f, 1f)
-                    val L = ly[i]
-                    // shadow lift, pulled back on saturated midtones so grass and sky keep the colour he shot
-                    val mx = maxOf(lr[i], lg[i], lb[i]); val mn = minOf(lr[i], lg[i], lb[i])
-                    val sat = if (mx > 1e-4f) (mx - mn) / mx else 0f
-                    val liftScale = 1f - 0.5f * sat
-                    var bb = base + 0.11f * s * liftScale * cube(1f - base)
-                    val hi = ((bb - 0.78f) / 0.22f).coerceIn(0f, 1f)
-                    bb -= 0.5f * s * hi * hi * (bb - 0.78f)
-                    val d = (L - base).coerceIn(-0.07f, 0.07f)
-                    ly[i] = (bb + d * (1f + 0.3f * s)).coerceIn(0f, 1f)
-                }
+            // optional extra denoise for genuinely noisy photos
+            if (extraDenoise > 0.01f) {
+                val smooth = edgeAware(ly, w, rows)
+                for (i in 0 until n) ly[i] += extraDenoise * (smooth[i] - ly[i])
             }
 
-            // clarity: mid-frequency contrast, gated by structure
+            // 2. flat-area smoothing: noise and blocking only where there is no texture
+            if (flatAmt > 0.01f) {
+                val sm = guided(ly, w, rows, 2, 2e-4f)
+                val tm = textureMask(ly, w, rows)
+                for (i in 0 until n) ly[i] += flatAmt * (sm[i] - ly[i]) * (1f - tm[i])
+            }
+
+            // 3. clarity: mid-frequency contrast where there is structure
             if (clarityAmt > 0.01f) {
-                val base2 = guided(ly, w, rows, 8, 1e-2f)
+                val base = guided(ly, w, rows, 8, 1e-2f)
                 val hp = FloatArray(n)
-                for (i in 0 until n) hp[i] = ly[i] - base2[i]
+                for (i in 0 until n) hp[i] = ly[i] - base[i]
                 val hpS = boxBlur(hp, w, rows, 3)
                 for (i in 0 until n) {
                     val m = ((kotlin.math.abs(hpS[i]) - 0.0015f) / 0.012f).coerceIn(0f, 1f)
@@ -239,7 +147,7 @@ object LightRestorer {
                 }
             }
 
-            // masked sharpen: band mask on edge magnitude, none in deep shadow
+            // 4. masked sharpen on real edges only
             if (sharpenAmt > 0.01f) {
                 val soft = boxBlur(ly, w, rows, 1)
                 for (yy in 0 until rows) {
@@ -257,15 +165,15 @@ object LightRestorer {
                 }
             }
 
-            // texture-aware grain, then vibrance, then rebuild RGB by the luminance ratio
+            // 5. texture-aware grain, then rebuild RGB by the luminance ratio (hue and saturation kept)
             var seed = 0x9E3779B9.toInt() + top
-            val tw = 0.4f + 0.6f
+            val tm2 = if (grainAmp > 0.01f) textureMask(ly, w, rows) else null
             for (yy in 0 until rows) {
                 for (xx in 0 until w) {
                     val i = yy * w + xx
                     val L0 = 0.2126f * lr[i] + 0.7152f * lg[i] + 0.0722f * lb[i]
                     var L1 = ly[i]
-                    if (grainAmp > 0.01f) {
+                    if (tm2 != null) {
                         seed = seed * 1664525 + 1013904223
                         val u1 = ((seed ushr 8) and 0xFFFF) / 65535f
                         seed = seed * 1664525 + 1013904223
@@ -273,25 +181,13 @@ object LightRestorer {
                         seed = seed * 1664525 + 1013904223
                         val u3 = ((seed ushr 8) and 0xFFFF) / 65535f
                         val gauss = (u1 + u2 + u3 - 1.5f) * 2f
-                        // texture gate from the local high-pass of the finished luminance
-                        val hpv = kotlin.math.abs(ly[i] - boxAt(ly, w, rows, xx, yy, 2)) / 255f
-                        val tex = ((hpv - 0.0015f) / 0.008f).coerceIn(0f, 1f)
-                        val weight = 0.4f + 0.6f * tex
+                        val weight = 0.4f + 0.6f * tm2[i]
                         L1 = (L1 + gauss * (grainAmp / 255f) * weight * ((L1 * 2f).coerceIn(0.25f, 1f))).coerceIn(0f, 1f)
                     }
                     val ratio = if (L0 > 1e-4f) L1 / L0 else 1f
-                    var r = (lr[i] * ratio).coerceIn(0f, 1f)
-                    var g = (lg[i] * ratio).coerceIn(0f, 1f)
-                    var b = (lb[i] * ratio).coerceIn(0f, 1f)
-                    if (s > 0.01f) {
-                        val mx = maxOf(r, g, b); val mn = minOf(r, g, b)
-                        val sat = if (mx > 1e-4f) (mx - mn) / mx else 0f
-                        val vg = minOf(1.12f, 1f + s * 0.06f * sq(1f - sat))
-                        val l0 = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                        r = (l0 + (r - l0) * vg).coerceIn(0f, 1f)
-                        g = (l0 + (g - l0) * vg).coerceIn(0f, 1f)
-                        b = (l0 + (b - l0) * vg).coerceIn(0f, 1f)
-                    }
+                    val r = (lr[i] * ratio).coerceIn(0f, 1f)
+                    val g = (lg[i] * ratio).coerceIn(0f, 1f)
+                    val b = (lb[i] * ratio).coerceIn(0f, 1f)
                     px[i] = (0xFF shl 24) or
                             ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
                             ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
@@ -312,9 +208,6 @@ object LightRestorer {
 
     // --- helpers -------------------------------------------------------------------------------
 
-    private fun cube(x: Float): Float = x * x * x
-    private fun sq(x: Float): Float = x * x
-
     private fun fit(src: Bitmap, maxPixels: Int): Bitmap {
         val pixels = src.width.toLong() * src.height
         if (pixels <= maxPixels) return src
@@ -327,21 +220,15 @@ object LightRestorer {
         )
     }
 
-    private fun median(a: FloatArray): Float {
-        val c = a.copyOf()
-        c.sort()
-        return if (c.isEmpty()) 0f else c[c.size / 2]
-    }
-
-    private fun boxAt(src: FloatArray, w: Int, h: Int, x: Int, y: Int, r: Int): Float {
-        var sum = 0f; var cnt = 0
-        for (yy in (y - r)..(y + r)) {
-            val sy = yy.coerceIn(0, h - 1)
-            for (xx in (x - r)..(x + r)) {
-                sum += src[sy * w + xx.coerceIn(0, w - 1)]; cnt++
-            }
+    /** Texture mask from the local high-pass: 0 on flat areas, 1 where there is detail. */
+    private fun textureMask(src: FloatArray, w: Int, h: Int): FloatArray {
+        val blur = boxBlur(src, w, h, 2)
+        val out = FloatArray(src.size)
+        for (i in src.indices) {
+            val hp = kotlin.math.abs(src[i] - blur[i])
+            out[i] = ((hp - 0.0015f) / 0.008f).coerceIn(0f, 1f)
         }
-        return sum / cnt
+        return out
     }
 
     /** Self-guided filter: edge-preserving base of [src]. */
@@ -362,40 +249,6 @@ object LightRestorer {
         val out = FloatArray(src.size)
         for (i in src.indices) out[i] = am[i] * src[i] + bm[i]
         return out
-    }
-
-    /** Separable min filter, used for the dark channel. */
-    private fun minFilter(src: FloatArray, w: Int, h: Int, r: Int): FloatArray {
-        val tmp = FloatArray(src.size)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                var m = Float.MAX_VALUE
-                for (k in -r..r) { val v = src[y * w + (x + k).coerceIn(0, w - 1)]; if (v < m) m = v }
-                tmp[y * w + x] = m
-            }
-        }
-        val out = FloatArray(src.size)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                var m = Float.MAX_VALUE
-                for (k in -r..r) { val v = tmp[(y + k).coerceIn(0, h - 1) * w + x]; if (v < m) m = v }
-                out[y * w + x] = m
-            }
-        }
-        return out
-    }
-
-    /** Bilinear sample of a coarse field at fractional coordinates. */
-    private fun bilinear(src: FloatArray, w: Int, h: Int, fx: Float, fy: Float): Float {
-        val x0 = fx.toInt().coerceIn(0, w - 1)
-        val y0 = fy.toInt().coerceIn(0, h - 1)
-        val x1 = (x0 + 1).coerceAtMost(w - 1)
-        val y1 = (y0 + 1).coerceAtMost(h - 1)
-        val tx = (fx - x0).coerceIn(0f, 1f)
-        val ty = (fy - y0).coerceIn(0f, 1f)
-        val a = src[y0 * w + x0] * (1 - tx) + src[y0 * w + x1] * tx
-        val b = src[y1 * w + x0] * (1 - tx) + src[y1 * w + x1] * tx
-        return a * (1 - ty) + b * ty
     }
 
     /** 3x3 edge-aware smoothing with a cheap rational weight. */
