@@ -1,9 +1,8 @@
 package com.lensstudio.ai
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Log
-import android.graphics.Bitmap
-import android.util.LogFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONArray
@@ -48,7 +47,7 @@ class BenchmarkTest {
             save(out, "old_$id.png", old)
 
             val t1 = System.currentTimeMillis()
-            val res = ModelEnhancer.enhance(ctx, lr, 4, maxOutputSide = 4096)
+            val res = ModelEnhancer.enhance(ctx, lr, 4, maxOutputPixels = 4_000_000, blend = 1f)
             val modelMs = System.currentTimeMillis() - t1
             save(out, "model_$id.png", res.bitmap)
 
