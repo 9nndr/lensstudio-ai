@@ -176,17 +176,37 @@ class MainActivity : AppCompatActivity() {
     private fun runEnhance(p: EnhanceParams, upscale2x: Boolean) {
         val src = originalBmp ?: return
         statusTv.text = StudioTheme.t("جاري التحسين…", "Enhancing…")
-        val t0 = System.currentTimeMillis()
         pool.execute {
-            val out = ImageEnhancer.enhance(src, p, upscale2x)
-            val ms = System.currentTimeMillis() - t0
-            enhancedBmp = out
+            // Fast grading pass first, so the before/after slider updates immediately.
+            val graded = ImageEnhancer.enhance(src, p, false)
             runOnUiThread {
-                compareView.afterBitmap = out
-                statusTv.text = StudioTheme.t(
-                    "تم التحسين (${out.width}×${out.height} • ${ms}ms)",
-                    "Enhanced (${out.width}×${out.height} • ${ms}ms)"
-                )
+                compareView.afterBitmap = graded
+                enhancedBmp = graded
+                if (!upscale2x) {
+                    statusTv.text = StudioTheme.t(
+                        "معاينة سريعة (${graded.width}×${graded.height})",
+                        "Quick preview (${graded.width}×${graded.height})"
+                    )
+                }
+            }
+            if (!upscale2x) return@execute
+
+            // Then the on-device model on the final render.
+            val res = runCatching { ModelEnhancer.enhance(this, graded, 2) }
+            runOnUiThread {
+                res.onSuccess { r ->
+                    enhancedBmp = r.bitmap
+                    compareView.afterBitmap = r.bitmap
+                    statusTv.text = StudioTheme.t(
+                        "تحسين بالموديل (${r.bitmap.width}×${r.bitmap.height} • ${r.millis}ms)",
+                        "Model enhance (${r.bitmap.width}×${r.bitmap.height} • ${r.millis}ms)"
+                    )
+                }.onFailure {
+                    statusTv.text = StudioTheme.t(
+                        "تعذر تشغيل المحرك، المعاينة فقط",
+                        "Model failed, preview only"
+                    )
+                }
             }
         }
     }

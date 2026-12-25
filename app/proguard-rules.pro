@@ -1,3 +1,5 @@
 # LensStudio AI release rules.
-# The app uses no reflection and no serialized model classes; R8's defaults are enough.
+-keep class org.tensorflow.lite.** { *; }
+-keep class org.tensorflow.lite.gpu.** { *; }
+-dontwarn org.tensorflow.lite.**
 -dontwarn org.jetbrains.annotations.**
