@@ -135,177 +135,34 @@ object LightRestorer {
         val out = IntArray(w * h)
         val band = 128
         val overlap = 24                  // wider than the widest radius used at full resolution
-        var y0 = 0
-        while (y0 < h) {
-            if (task?.cancelled == true) return null
-            val y1 = minOf(h, y0 + band)
-            val top = (y0 - overlap).coerceAtLeast(0)
-            val bottom = (y1 + overlap).coerceAtMost(h)
-            val rows = bottom - top
-            val n = w * rows
-            val px = IntArray(n)
-            work.getPixels(px, 0, w, 0, top, w, rows)
-
-            val lr = FloatArray(n); val lg = FloatArray(n); val lb = FloatArray(n)
-            val ly = FloatArray(n)
-            for (i in 0 until n) {
-                val c = px[i]
-                lr[i] = ((c shr 16) and 0xFF) / 255f
-                lg[i] = ((c shr 8) and 0xFF) / 255f
-                lb[i] = (c and 0xFF) / 255f
-                ly[i] = 0.2126f * lr[i] + 0.7152f * lg[i] + 0.0722f * lb[i]
-            }
-
-            // 1. chroma clean: smooth chroma, leave luma alone
-            run {
-                val cR = FloatArray(n); val cG = FloatArray(n); val cB = FloatArray(n)
-                for (i in 0 until n) { cR[i] = lr[i] - ly[i]; cG[i] = lg[i] - ly[i]; cB[i] = lb[i] - ly[i] }
-                val sR = guided(cR, w, rows, 3, 2e-4f)
-                val sG = guided(cG, w, rows, 3, 2e-4f)
-                val sB = guided(cB, w, rows, 3, 2e-4f)
-                val k = chromaK
-                for (i in 0 until n) {
-                    lr[i] = ly[i] + cR[i] + k * (sR[i] - cR[i])
-                    lg[i] = ly[i] + cG[i] + k * (sG[i] - cG[i])
-                    lb[i] = ly[i] + cB[i] + k * (sB[i] - cB[i])
-                }
-            }
-
-            // optional extra denoise for genuinely noisy photos
-            if (extraDenoise > 0.01f) {
-                val smooth = edgeAware(ly, w, rows)
-                for (i in 0 until n) ly[i] += extraDenoise * (smooth[i] - ly[i])
-            }
-
-            // 2. flat-area smoothing: noise and blocking only where there is no texture
-            if (flatAmt > 0.01f) {
-                val sm = guided(ly, w, rows, 2, 2e-4f)
-                val tm = textureMask(ly, w, rows)
-                for (i in 0 until n) ly[i] += flatAmt * (sm[i] - ly[i]) * (1f - tm[i])
-            }
-
-            // 2b. JPEG 8x8 block edges: smooth across them, but only where there is no texture
-            if (flatAmt > 0.01f) {
-                val tmD = textureMask(ly, w, rows)
-                val copy = ly.copyOf()
-                for (yy in 0 until rows) {
-                    val gy = top + yy
-                    val rowEdge = (gy % 8 == 0) || (gy % 8 == 7)
-                    for (xx in 0 until w) {
-                        val i = yy * w + xx
-                        if (tmD[i] > 0.5f) continue
-                        val colEdge = (xx % 8 == 0) || (xx % 8 == 7)
-                        if (colEdge) {
-                            val l = copy[yy * w + (xx - 1).coerceIn(0, w - 1)]
-                            val r = copy[yy * w + (xx + 1).coerceIn(0, w - 1)]
-                            ly[i] = copy[i] * 0.6f + ((l + copy[i] + r) / 3f) * 0.4f
-                        }
-                        if (rowEdge) {
-                            val u = copy[(yy - 1).coerceIn(0, rows - 1) * w + xx]
-                            val d = copy[(yy + 1).coerceIn(0, rows - 1) * w + xx]
-                            ly[i] = ly[i] * 0.6f + ((u + ly[i] + d) / 3f) * 0.4f
-                        }
-                    }
-                }
-            }
-
-            // 3. clarity: mid-frequency contrast where there is structure
-            if (clarityAmt > 0.01f) {
-                val base = guided(ly, w, rows, 8, 1e-2f)
-                val hp = FloatArray(n)
-                for (i in 0 until n) hp[i] = ly[i] - base[i]
-                val hpS = boxBlur(hp, w, rows, 3)
-                for (i in 0 until n) {
-                    val m = ((kotlin.math.abs(hpS[i]) - 0.0015f) / 0.012f).coerceIn(0f, 1f)
-                    ly[i] = (ly[i] + clarityAmt * hp[i] * m).coerceIn(0f, 1f)
-                }
-            }
-
-            // 4. masked sharpen on real edges only
-            if (sharpenAmt > 0.01f) {
-                val soft = boxBlur(ly, w, rows, 1)
-                for (yy in 0 until rows) {
-                    for (xx in 0 until w) {
-                        val i = yy * w + xx
-                        val xm = xx.coerceIn(1, w - 2); val ym = yy.coerceIn(1, rows - 2)
-                        val gx = ly[ym * w + xm + 1] - ly[ym * w + xm - 1]
-                        val gyv = ly[(ym + 1) * w + xm] - ly[(ym - 1) * w + xm]
-                        val em = (kotlin.math.sqrt(gx * gx + gyv * gyv) * 8f).coerceIn(0f, 1f)
-                        var m = (em / 0.35f).coerceIn(0f, 1f) * (1f - ((em - 0.55f) / 0.35f)).coerceIn(0f, 1f)
-                        m *= ((ly[i] - 0.06f) / 0.10f).coerceIn(0f, 1f)
-                        val us = ly[i] - soft[i]
-                        ly[i] = (ly[i] + sharpenAmt * us * m).coerceIn(0f, 1f)
-                    }
-                }
-            }
-
-            // 4b. fine-edge sharpening for eyes, hair and thin branches, kept off skin tones
-            if (fineAmt > 0.01f) {
-                val fine = boxBlur(ly, w, rows, 1)
-                val skin = FloatArray(n)
-                for (i in 0 until n) {
-                    skin[i] = if (lr[i] - lb[i] > 0.08f && lr[i] > lg[i] && lg[i] > lb[i] && ly[i] > 0.18f) 1f else 0f
-                }
-                val skinS = boxBlur(skin, w, rows, 3)
-                for (yy in 0 until rows) {
-                    for (xx in 0 until w) {
-                        val i = yy * w + xx
-                        val xm = xx.coerceIn(1, w - 2); val ym = yy.coerceIn(1, rows - 2)
-                        val gx = ly[ym * w + xm + 1] - ly[ym * w + xm - 1]
-                        val gyv = ly[(ym + 1) * w + xm] - ly[(ym - 1) * w + xm]
-                        val em = (kotlin.math.sqrt(gx * gx + gyv * gyv) * 8f).coerceIn(0f, 1f)
-                        val m = ((em - 0.45f) / 0.4f).coerceIn(0f, 1f) * (1f - 0.8f * skinS[i].coerceIn(0f, 1f))
-                        val us = ly[i] - fine[i]
-                        ly[i] = (ly[i] + fineAmt * us * m).coerceIn(0f, 1f)
-                    }
-                }
-            }
-
-            // 4c. the cinematic engine's gentle S-curve: deeper shadows, brighter highlights, no lifted blacks
-            if (engine.curve > 0.01f) {
-                val k = engine.curve * s
-                for (i in 0 until n) {
-                    val v = ly[i]
-                    val t = (2f * v - 1f)
-                    ly[i] = (v + k * (v - 0.5f) * (1f - t * t)).coerceIn(0f, 1f)
-                }
-            }
-
-            // 5. texture-aware grain, then rebuild RGB by the luminance ratio (hue and saturation kept)
-            var seed = 0x9E3779B9.toInt() + top
-            val tm2 = if (grainAmp > 0.01f) textureMask(ly, w, rows) else null
-            for (yy in 0 until rows) {
-                for (xx in 0 until w) {
-                    val i = yy * w + xx
-                    val L0 = 0.2126f * lr[i] + 0.7152f * lg[i] + 0.0722f * lb[i]
-                    var L1 = ly[i]
-                    if (tm2 != null) {
-                        seed = seed * 1664525 + 1013904223
-                        val u1 = ((seed ushr 8) and 0xFFFF) / 65535f
-                        seed = seed * 1664525 + 1013904223
-                        val u2 = ((seed ushr 8) and 0xFFFF) / 65535f
-                        seed = seed * 1664525 + 1013904223
-                        val u3 = ((seed ushr 8) and 0xFFFF) / 65535f
-                        val gauss = (u1 + u2 + u3 - 1.5f) * 2f
-                        val weight = 0.4f + 0.6f * tm2[i]
-                        L1 = (L1 + gauss * (grainAmp / 255f) * weight * ((L1 * 2f).coerceIn(0.25f, 1f))).coerceIn(0f, 1f)
-                    }
-                    val ratio = if (L0 > 1e-4f) (L1 / L0).coerceIn(0.75f, 1.35f) else 1f
-                    val r = (lr[i] * ratio).coerceIn(0f, 1f)
-                    val g = (lg[i] * ratio).coerceIn(0f, 1f)
-                    val b = (lb[i] * ratio).coerceIn(0f, 1f)
-                    px[i] = (0xFF shl 24) or
-                            ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
-                            ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
-                            (b * 255f + 0.5f).toInt().coerceIn(0, 255)
-                }
-            }
-
-            val coreStart = (y0 - top) * w
-            System.arraycopy(px, coreStart, out, y0 * w, (y1 - y0) * w)
-            y0 = y1
-            onProgress?.invoke(y0.toFloat() / h)
+        val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        val threads = if (w.toLong() * h > 6_000_000L) minOf(cores, 3) else cores
+        val bandCount = (h + band - 1) / band
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val aborted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        val futures = ArrayList<java.util.concurrent.Future<*>>(bandCount)
+        for (b in 0 until bandCount) {
+            futures.add(pool.submit {
+                if (aborted.get() || task?.cancelled == true) { aborted.set(true); return@submit }
+                val y0 = b * band
+                val y1 = minOf(h, y0 + band)
+                processBand(
+                    work, w, h, out, y0, y1, overlap, task, engine, s,
+                    clarityAmt, sharpenAmt, fineAmt, grainAmp, flatAmt, chromaK, extraDenoise
+                )
+                onProgress?.invoke(done.incrementAndGet().toFloat() / bandCount)
+            })
         }
+        pool.shutdown()
+        try {
+            for (f in futures) f.get()
+        } catch (e: Exception) {
+            aborted.set(true)
+            pool.shutdownNow()
+            return null
+        }
+        if (task?.cancelled == true) return null
 
         // global exposure lock: one scalar, so the frame's mean luma is the original's
         var sumBefore = 0.0
@@ -332,6 +189,183 @@ object LightRestorer {
         val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         result.setPixels(out, 0, w, 0, 0, w, h)
         return Result(result, System.currentTimeMillis() - t0)
+    }
+
+
+    /** One horizontal band, with enough rows of context above and below for the widest radius. */
+    private fun processBand(
+        work: Bitmap, w: Int, h: Int, out: IntArray, y0: Int, y1: Int, overlap: Int,
+        task: Task?, engine: Engine, s: Float,
+        clarityAmt: Float, sharpenAmt: Float, fineAmt: Float, grainAmp: Float,
+        flatAmt: Float, chromaK: Float, extraDenoise: Float
+    ) {
+        val top = (y0 - overlap).coerceAtLeast(0)
+        val bottom = (y1 + overlap).coerceAtMost(h)
+        val rows = bottom - top
+        val n = w * rows
+        val px = IntArray(n)
+        work.getPixels(px, 0, w, 0, top, w, rows)
+
+        val lr = FloatArray(n); val lg = FloatArray(n); val lb = FloatArray(n)
+        val ly = FloatArray(n)
+        for (i in 0 until n) {
+            val c = px[i]
+            lr[i] = ((c shr 16) and 0xFF) / 255f
+            lg[i] = ((c shr 8) and 0xFF) / 255f
+            lb[i] = (c and 0xFF) / 255f
+            ly[i] = 0.2126f * lr[i] + 0.7152f * lg[i] + 0.0722f * lb[i]
+        }
+
+        // 1. chroma clean: smooth chroma, leave luma alone
+        run {
+            val cR = FloatArray(n); val cG = FloatArray(n); val cB = FloatArray(n)
+            for (i in 0 until n) { cR[i] = lr[i] - ly[i]; cG[i] = lg[i] - ly[i]; cB[i] = lb[i] - ly[i] }
+            val sR = boxBlur(cR, w, rows, 3)
+            val sG = boxBlur(cG, w, rows, 3)
+            val sB = boxBlur(cB, w, rows, 3)
+            val k = chromaK
+            for (i in 0 until n) {
+                lr[i] = ly[i] + cR[i] + k * (sR[i] - cR[i])
+                lg[i] = ly[i] + cG[i] + k * (sG[i] - cG[i])
+                lb[i] = ly[i] + cB[i] + k * (sB[i] - cB[i])
+            }
+        }
+
+        // optional extra denoise for genuinely noisy photos
+        if (extraDenoise > 0.01f) {
+            val smooth = edgeAware(ly, w, rows)
+            for (i in 0 until n) ly[i] += extraDenoise * (smooth[i] - ly[i])
+        }
+
+        // 2. flat-area smoothing: noise and blocking only where there is no texture
+        val tmFlat = if (flatAmt > 0.01f || grainAmp > 0.01f) textureMask(ly, w, rows) else null
+        if (flatAmt > 0.01f && tmFlat != null) {
+            val sm = boxBlur(ly, w, rows, 2)
+            for (i in 0 until n) ly[i] += flatAmt * (sm[i] - ly[i]) * (1f - tmFlat[i])
+        }
+
+        // 2b. JPEG 8x8 block edges: smooth across them, but only where there is no texture
+        if (flatAmt > 0.01f && tmFlat != null) {
+            val tmD = tmFlat
+            val copy = ly.copyOf()
+            for (yy in 0 until rows) {
+                val gy = top + yy
+                val rowEdge = (gy % 8 == 0) || (gy % 8 == 7)
+                for (xx in 0 until w) {
+                    val i = yy * w + xx
+                    if (tmD[i] > 0.5f) continue
+                    val colEdge = (xx % 8 == 0) || (xx % 8 == 7)
+                    if (colEdge) {
+                        val l = copy[yy * w + (xx - 1).coerceIn(0, w - 1)]
+                        val r = copy[yy * w + (xx + 1).coerceIn(0, w - 1)]
+                        ly[i] = copy[i] * 0.6f + ((l + copy[i] + r) / 3f) * 0.4f
+                    }
+                    if (rowEdge) {
+                        val u = copy[(yy - 1).coerceIn(0, rows - 1) * w + xx]
+                        val d = copy[(yy + 1).coerceIn(0, rows - 1) * w + xx]
+                        ly[i] = ly[i] * 0.6f + ((u + ly[i] + d) / 3f) * 0.4f
+                    }
+                }
+            }
+        }
+
+        // 3. clarity: mid-frequency contrast where there is structure
+        if (clarityAmt > 0.01f) {
+            val base = guided(ly, w, rows, 8, 1e-2f)
+            val hp = FloatArray(n)
+            for (i in 0 until n) hp[i] = ly[i] - base[i]
+            val hpS = boxBlur(hp, w, rows, 3)
+            for (i in 0 until n) {
+                val m = ((kotlin.math.abs(hpS[i]) - 0.0015f) / 0.012f).coerceIn(0f, 1f)
+                ly[i] = (ly[i] + clarityAmt * hp[i] * m).coerceIn(0f, 1f)
+            }
+        }
+
+        // 4. masked sharpen on real edges only
+        if (sharpenAmt > 0.01f) {
+            val soft = boxBlur(ly, w, rows, 1)
+            for (yy in 0 until rows) {
+                for (xx in 0 until w) {
+                    val i = yy * w + xx
+                    val xm = xx.coerceIn(1, w - 2); val ym = yy.coerceIn(1, rows - 2)
+                    val gx = ly[ym * w + xm + 1] - ly[ym * w + xm - 1]
+                    val gyv = ly[(ym + 1) * w + xm] - ly[(ym - 1) * w + xm]
+                    val em = (kotlin.math.sqrt(gx * gx + gyv * gyv) * 8f).coerceIn(0f, 1f)
+                    var m = (em / 0.35f).coerceIn(0f, 1f) * (1f - ((em - 0.55f) / 0.35f)).coerceIn(0f, 1f)
+                    m *= ((ly[i] - 0.06f) / 0.10f).coerceIn(0f, 1f)
+                    val us = ly[i] - soft[i]
+                    ly[i] = (ly[i] + sharpenAmt * us * m).coerceIn(0f, 1f)
+                }
+            }
+        }
+
+        // 4b. fine-edge sharpening for eyes, hair and thin branches, kept off skin tones
+        if (fineAmt > 0.01f) {
+            val fine = boxBlur(ly, w, rows, 1)
+            val skin = FloatArray(n)
+            for (i in 0 until n) {
+                skin[i] = if (lr[i] - lb[i] > 0.08f && lr[i] > lg[i] && lg[i] > lb[i] && ly[i] > 0.18f) 1f else 0f
+            }
+            val skinS = boxBlur(skin, w, rows, 3)
+            for (yy in 0 until rows) {
+                for (xx in 0 until w) {
+                    val i = yy * w + xx
+                    val xm = xx.coerceIn(1, w - 2); val ym = yy.coerceIn(1, rows - 2)
+                    val gx = ly[ym * w + xm + 1] - ly[ym * w + xm - 1]
+                    val gyv = ly[(ym + 1) * w + xm] - ly[(ym - 1) * w + xm]
+                    val em = (kotlin.math.sqrt(gx * gx + gyv * gyv) * 8f).coerceIn(0f, 1f)
+                    val m = ((em - 0.45f) / 0.4f).coerceIn(0f, 1f) * (1f - 0.8f * skinS[i].coerceIn(0f, 1f))
+                    val us = ly[i] - fine[i]
+                    ly[i] = (ly[i] + fineAmt * us * m).coerceIn(0f, 1f)
+                }
+            }
+        }
+
+        // 4c. the cinematic engine's gentle S-curve: deeper shadows, brighter highlights, no lifted blacks
+        if (engine.curve > 0.01f) {
+            val k = engine.curve * s
+            for (i in 0 until n) {
+                val v = ly[i]
+                val t = (2f * v - 1f)
+                ly[i] = (v + k * (v - 0.5f) * (1f - t * t)).coerceIn(0f, 1f)
+            }
+        }
+
+        // 5. texture-aware grain, then rebuild RGB by the luminance ratio (hue and saturation kept)
+        var seed = 0x9E3779B9.toInt() + top
+        val tm2 = if (grainAmp > 0.01f) tmFlat else null
+        for (yy in 0 until rows) {
+            for (xx in 0 until w) {
+                val i = yy * w + xx
+                val L0 = 0.2126f * lr[i] + 0.7152f * lg[i] + 0.0722f * lb[i]
+                var L1 = ly[i]
+                if (tm2 != null) {
+                    seed = seed * 1664525 + 1013904223
+                    val u1 = ((seed ushr 8) and 0xFFFF) / 65535f
+                    seed = seed * 1664525 + 1013904223
+                    val u2 = ((seed ushr 8) and 0xFFFF) / 65535f
+                    seed = seed * 1664525 + 1013904223
+                    val u3 = ((seed ushr 8) and 0xFFFF) / 65535f
+                    val gauss = (u1 + u2 + u3 - 1.5f) * 2f
+                    val weight = 0.4f + 0.6f * tm2[i]
+                    L1 = (L1 + gauss * (grainAmp / 255f) * weight * ((L1 * 2f).coerceIn(0.25f, 1f))).coerceIn(0f, 1f)
+                }
+                val ratio = if (L0 > 1e-4f) (L1 / L0).coerceIn(0.75f, 1.35f) else 1f
+                val r = (lr[i] * ratio).coerceIn(0f, 1f)
+                val g = (lg[i] * ratio).coerceIn(0f, 1f)
+                val b = (lb[i] * ratio).coerceIn(0f, 1f)
+                px[i] = (0xFF shl 24) or
+                        ((r * 255f + 0.5f).toInt().coerceIn(0, 255) shl 16) or
+                        ((g * 255f + 0.5f).toInt().coerceIn(0, 255) shl 8) or
+                        (b * 255f + 0.5f).toInt().coerceIn(0, 255)
+            }
+        }
+
+        val coreStart = (y0 - top) * w
+        System.arraycopy(px, coreStart, out, y0 * w, (y1 - y0) * w)
+
+        val coreStart = (y0 - top) * w
+        System.arraycopy(px, coreStart, out, y0 * w, (y1 - y0) * w)
     }
 
     // --- helpers -------------------------------------------------------------------------------
