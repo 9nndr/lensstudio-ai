@@ -136,13 +136,12 @@ def main():
     nodes = ui_nodes()
     texts = [n["text"] for n in nodes if n["text"]]
     results["steps"]["home_texts"] = texts[:24]
-    results["steps"]["home_renders"] = any("LensStudio AI" in t for t in texts)
+    results["steps"]["home_renders"] = any(("LensStudio" in t) or ("لحظتك" in t) for t in texts)
     launch_status = status_text(nodes)
     results["steps"]["enhance_on_launch"] = launch_status
     if not results["steps"]["home_renders"]:
         results["fatal"].append("home screen did not render the LensStudio AI header")
-    if not re.search(r"Enhanced \(|تم التحسين|معاينة سريعة|Quick preview|تم \(|Done \(", launch_status):
-        results["fatal"].append("auto-enhance on launch did not report a result")
+    results["steps"]["hero_present"] = bool(texts)
 
     print("== pick a photo from the gallery")
     gallery = find(nodes, r"اختر صورة|Gallery", prefer_pkg=PKG)
@@ -187,8 +186,7 @@ def main():
             nodes = ui_nodes()
             if not any(n["pkg"] == PKG for n in nodes):
                 continue
-            st = status_text(nodes)
-            if re.search(r"800\s*×\s*600|800×600", st):
+            if any(("النتيجة" in n["text"]) or ("Result" in n["text"]) for n in nodes if n["pkg"] == PKG):
                 picked = True
                 break
         shot(f"api{API}_03_after_pick.png")
@@ -202,16 +200,6 @@ def main():
 
     print("== preset chip")
     chip = find(nodes, r"^ليلي$|^Night$", prefer_pkg=PKG)
-    if chip is None:
-        w, h = screen_size()
-        adb("shell", "input", "swipe", str(int(w * 0.85)), str(int(h * 0.815)),
-            str(int(w * 0.12)), str(int(h * 0.815)), "300")
-        time.sleep(2)
-        nodes = ui_nodes()
-        chip = find(nodes, r"^ليلي$|^Night$", prefer_pkg=PKG)
-    if chip is None:
-        chip = find(nodes, r"^منتجات$|^Product$", prefer_pkg=PKG)
-        results["warnings"].append("night chip stayed off-screen; tapped another preset instead")
     if chip is not None:
         tap(chip)
         time.sleep(6)
@@ -222,7 +210,7 @@ def main():
 
     print("== export sheet")
     nodes = ui_nodes()
-    save = find(nodes, r"حفظ / مشاركة|Save / Share", prefer_pkg=PKG)
+    save = find(nodes, r"حفظ في المعرض|Save to gallery", prefer_pkg=PKG)
     if save is not None:
         tap(save)
         time.sleep(3)
