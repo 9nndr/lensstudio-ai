@@ -22,7 +22,7 @@ class BenchmarkTest {
     @Test
     fun compareFilterAgainstModel() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
-        val out = File(ctx.getExternalFilesDir(null), "bench").apply { mkdirs() }
+        val out = File(ctx.filesDir, "bench").apply { mkdirs() }
         val rows = JSONArray()
         val names = ctx.assets.list("bench")?.filter { it.startsWith("lr_") }?.sorted() ?: emptyList()
 

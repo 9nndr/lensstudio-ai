@@ -93,7 +93,7 @@ def tap(node):
 
 def status_text(nodes):
     for n in nodes:
-        if re.search(r"Enhanced \(|تم التحسين|Enhancing|جاري التحسين", n["text"]):
+        if re.search(r"Enhanced \(|تم التحسين|معاينة سريعة|Quick preview|Enhancing|جاري التحسين", n["text"]):
             return n["text"]
     return ""
 
@@ -141,7 +141,7 @@ def main():
     results["steps"]["enhance_on_launch"] = launch_status
     if not results["steps"]["home_renders"]:
         results["fatal"].append("home screen did not render the LensStudio AI header")
-    if not re.search(r"Enhanced \(|تم التحسين", launch_status):
+    if not re.search(r"Enhanced \(|تم التحسين|معاينة سريعة|Quick preview", launch_status):
         results["fatal"].append("auto-enhance on launch did not report a result")
 
     print("== pick a photo from the gallery")

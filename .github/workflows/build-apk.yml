@@ -144,8 +144,10 @@ jobs:
           script: |
             set -euo pipefail
             gradle connectedDebugAndroidTest --no-daemon
-            mkdir -p bench
-            adb pull /sdcard/Android/data/com.lensstudio.ai/files/bench bench/
+            adb exec-out run-as com.lensstudio.ai tar -cf - -C files bench > bench.tar
+            tar -xf bench.tar
+            rm -f bench.tar
+            ls -l bench
 
       - name: Upload benchmark
         if: always()
