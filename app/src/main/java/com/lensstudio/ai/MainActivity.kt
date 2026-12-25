@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private var activePresetIdx = 0
     private var activeParams = ImageEnhancer.PRESETS[0]
     private var modelBlend = 0.4f
+    private var cameraStrength = 1.0f
     private var cameraUri: Uri? = null
     private val pool = Executors.newSingleThreadExecutor()
 
@@ -189,7 +190,7 @@ class MainActivity : AppCompatActivity() {
         pool.execute {
             if (!upscale2x) {
                 // Default path: light 1x restoration. No exposure, contrast or white-balance change.
-                val light = LightRestorer.restore(src)
+                val light = LightRestorer.restore(src, cameraStrength)
                 runOnUiThread {
                     enhancedBmp = light.bitmap
                     compareView.afterBitmap = light.bitmap
@@ -278,12 +279,12 @@ class MainActivity : AppCompatActivity() {
         addSlider(StudioTheme.t("إزالة الضوضاء (Denoise)", "Denoise"), 0f, 1f, den) { den = it }
         addSlider(StudioTheme.t("الحدة والتفاصيل (Sharpen)", "Sharpen"), 0f, 1.5f, shp) { shp = it }
 
-        var blend = modelBlend
-        addSlider(StudioTheme.t("قوة المحرك (0 = ناعم، 100 = حاد)", "Engine strength (0 = soft, 100 = sharp)"), 0f, 1f, modelBlend) { blend = it }
+        var blend = cameraStrength
+        addSlider(StudioTheme.t("قوة المعالجة", "Processing strength"), 0f, 1f, cameraStrength) { blend = it }
 
         l.addView(pillBtn(StudioTheme.t("تطبيق التعديلات", "Apply"), true) {
             activeParams = activeParams.copy(exposure = exp, contrast = con, vibrance = vib, warmth = wrm, denoise = den, sharpen = shp)
-            modelBlend = blend
+            cameraStrength = blend
             d.dismiss()
             runEnhance(activeParams, false)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(14) })

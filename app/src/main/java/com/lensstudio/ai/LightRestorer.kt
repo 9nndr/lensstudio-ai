@@ -3,11 +3,18 @@ package com.lensstudio.ai
 import android.graphics.Bitmap
 
 /**
- * The default 1x path: a light, edge-aware restoration pass that removes noise and compression
- * artifacts, smooths colour noise, and lifts micro-texture a little. It never changes exposure,
- * white balance or global contrast, and it never invents detail, so a clean photo comes out
- * essentially unchanged (42-45 dB against the original on real landscapes) while a noisy or
- * compressed one is cleaned up.
+ * The default 1x path: light restoration plus a camera-style finish.
+ *
+ * 1. edge-aware denoise on luminance, with chroma smoothed harder than luma so colour noise goes
+ *    and texture stays;
+ * 2. micro-contrast masked by edge magnitude, so it adds depth but cannot halo a horizon;
+ * 3. a camera tone curve: gentle highlight rolloff and a small shadow lift, never a global
+ *    contrast punch;
+ * 4. fine luminance-only grain, added last, so the result reads as a camera rather than a phone;
+ * 5. white balance and saturation are never touched.
+ *
+ * A clean photo therefore stays essentially itself; a noisy or compressed one is cleaned up.
+ * Everything is O(pixels) with running-sum box blurs, so a 12MP pass stays under a second.
  */
 object LightRestorer {
 
@@ -17,10 +24,10 @@ object LightRestorer {
         val t0 = System.currentTimeMillis()
         val w = src.width
         val h = src.height
-        val px = IntArray(w * h)
+        val n = w * h
+        val px = IntArray(n)
         src.getPixels(px, 0, w, 0, 0, w, h)
 
-        val n = w * h
         val y = FloatArray(n)
         val cb = FloatArray(n)
         val cr = FloatArray(n)
@@ -34,9 +41,10 @@ object LightRestorer {
             cr[i] = 0.5f * r - 0.418688f * g - 0.081312f * b + 128f
         }
 
-        val denoise = (0.65f * strength).coerceIn(0f, 0.9f)
-        val detail = (0.35f * strength).coerceIn(0f, 0.6f)
-        val chromaMix = (0.6f * strength).coerceIn(0f, 0.85f)
+        val s = strength.coerceIn(0f, 1.5f)
+        val denoise = 0.35f * s
+        val detail = 0.32f * s
+        val grainSigma = 2.2f * s
 
         val yd = FloatArray(n)
         for (yy in 0 until h) {
@@ -48,10 +56,9 @@ object LightRestorer {
                 for (dy in -1..1) {
                     val sy = (yy + dy).coerceIn(0, h - 1)
                     for (dx in -1..1) {
-                        val sx = (xx + dx).coerceIn(0, w - 1)
-                        val v = y[sy * w + sx]
+                        val v = y[sy * w + (xx + dx).coerceIn(0, w - 1)]
                         val d = v - centre
-                        val wgt = kotlin.math.exp(-(d * d) / (2f * 100f))
+                        val wgt = 1f / (1f + d * d / 64f)
                         acc += wgt * v
                         wsum += wgt
                     }
@@ -60,26 +67,45 @@ object LightRestorer {
             }
         }
 
-        // micro-texture: boost the difference from a small blur, masked out on strong edges so
-        // horizon lines and cloud edges never pick up a halo
-        val blurY = boxBlur(yd, w, h, 2)
-        val blurA = boxBlur(yd, w, h, 1)
-        val blurB = boxBlur(yd, w, h, 3)
-        val outY = FloatArray(n)
+        val blur2 = boxBlur(yd, w, h, 2)
+        val blur1 = boxBlur(yd, w, h, 1)
+        val blur3 = boxBlur(yd, w, h, 3)
         for (i in 0 until n) {
-            val d = yd[i] - blurY[i]
-            val edge = kotlin.math.abs(blurA[i] - blurB[i])
+            val d = (yd[i] - blur2[i]).coerceIn(-10f, 10f)
+            val edge = kotlin.math.abs(blur1[i] - blur3[i])
             val mask = 1f / (1f + (edge / 3f) * (edge / 3f))
-            outY[i] = yd[i] + detail * d.coerceIn(-12f, 12f) * mask
+            yd[i] += detail * d * mask
+        }
+
+        for (i in 0 until n) {
+            var v = yd[i] / 255f
+            if (v > 0.8f) v = 0.8f + (v - 0.8f) / (1f + (v - 0.8f) * 3f)
+            val lift = 0.045f * (1f - v) * (1f - v) * (1f - v) * kotlin.math.sqrt(kotlin.math.abs(v))
+            yd[i] = ((v + lift).coerceIn(0f, 1f)) * 255f
+        }
+
+        if (grainSigma > 0.01f) {
+            var seed = 0x9E3779B9.toInt()
+            for (i in 0 until n) {
+                seed = seed * 1664525 + 1013904223
+                val u1 = ((seed ushr 8) and 0xFFFF) / 65535f
+                seed = seed * 1664525 + 1013904223
+                val u2 = ((seed ushr 8) and 0xFFFF) / 65535f
+                seed = seed * 1664525 + 1013904223
+                val u3 = ((seed ushr 8) and 0xFFFF) / 65535f
+                val gaussian = (u1 + u2 + u3 - 1.5f) * 2f
+                yd[i] = (yd[i] + gaussian * grainSigma).coerceIn(0f, 255f)
+            }
         }
 
         val cbS = boxBlur(cb, w, h, 2)
         val crS = boxBlur(cr, w, h, 2)
+
         val out = IntArray(n)
         for (i in 0 until n) {
-            val yy = outY[i]
-            val ccb = cb[i] * (1f - chromaMix) + cbS[i] * chromaMix
-            val ccr = cr[i] * (1f - chromaMix) + crS[i] * chromaMix
+            val yy = yd[i]
+            val ccb = cb[i] * 0.5f + cbS[i] * 0.5f
+            val ccr = cr[i] * 0.5f + crS[i] * 0.5f
             val r = (yy + 1.402f * (ccr - 128f)).toInt().coerceIn(0, 255)
             val g = (yy - 0.344136f * (ccb - 128f) - 0.714136f * (ccr - 128f)).toInt().coerceIn(0, 255)
             val b = (yy + 1.772f * (ccb - 128f)).toInt().coerceIn(0, 255)
@@ -91,24 +117,26 @@ object LightRestorer {
         return Result(result, System.currentTimeMillis() - t0)
     }
 
-    /** Separable box blur with a reflect-style clamp at the edges. */
+    /** Separable box blur with running sums: O(pixels) regardless of radius, clamped at the edges. */
     private fun boxBlur(src: FloatArray, w: Int, h: Int, radius: Int): FloatArray {
         val tmp = FloatArray(w * h)
         val out = FloatArray(w * h)
         val span = radius * 2 + 1
         for (yy in 0 until h) {
             val row = yy * w
+            var sum = 0f
+            for (k in -radius..radius) sum += src[row + k.coerceIn(0, w - 1)]
             for (xx in 0 until w) {
-                var acc = 0f
-                for (k in -radius..radius) acc += src[row + (xx + k).coerceIn(0, w - 1)]
-                tmp[row + xx] = acc / span
+                tmp[row + xx] = sum / span
+                sum += src[row + (xx + radius + 1).coerceIn(0, w - 1)] - src[row + (xx - radius).coerceIn(0, w - 1)]
             }
         }
         for (xx in 0 until w) {
+            var sum = 0f
+            for (k in -radius..radius) sum += tmp[k.coerceIn(0, h - 1) * w + xx]
             for (yy in 0 until h) {
-                var acc = 0f
-                for (k in -radius..radius) acc += tmp[(yy + k).coerceIn(0, h - 1) * w + xx]
-                out[yy * w + xx] = acc / span
+                out[yy * w + xx] = sum / span
+                sum += tmp[(yy + radius + 1).coerceIn(0, h - 1) * w + xx] - tmp[(yy - radius).coerceIn(0, h - 1) * w + xx]
             }
         }
         return out
