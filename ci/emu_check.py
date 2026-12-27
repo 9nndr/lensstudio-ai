@@ -132,6 +132,11 @@ def main():
     if not results["steps"]["install"]:
         results["fatal"].append("APK did not install")
 
+    # Prove the app needs no network: every check below runs with the radios off.
+    adb("shell", "svc", "wifi", "disable")
+    adb("shell", "svc", "data", "disable")
+    results["steps"]["network_off_for_all_checks"] = True
+
     print("== launch")
     adb("shell", "am", "start", "-W", "-n", ACT)
     time.sleep(9)
