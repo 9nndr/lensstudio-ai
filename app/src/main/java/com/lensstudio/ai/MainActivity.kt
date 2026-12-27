@@ -53,6 +53,11 @@ class MainActivity : AppCompatActivity() {
         if (saved) cameraUri?.let { loadAndEnhance(it) }
     }
 
+    override fun onDestroy() {
+        cameraScreen?.release()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = HistoryStore(this).apply { load() }
@@ -78,6 +83,8 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- screens
 
     private fun newRoot(): LinearLayout {
+        cameraScreen?.release()
+        cameraScreen = null
         val l = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(StudioTheme.BG)
@@ -242,8 +249,8 @@ class MainActivity : AppCompatActivity() {
 
         statusTv = tv(
             StudioTheme.t(
-                "اسحب للمقارنة • تم في ${String.format("%.1f", lastMillis / 1000f)} ث • ${bmp.width}×${bmp.height}",
-                "Drag to compare • ${String.format("%.1f", lastMillis / 1000f)}s • ${bmp.width}×${bmp.height}"
+                "اسحب للمقارنة • تم في ${String.format(java.util.Locale.US, "%.1f", lastMillis / 1000f)} ث • ${bmp.width}×${bmp.height}",
+                "Drag to compare • ${String.format(java.util.Locale.US, "%.1f", lastMillis / 1000f)}s • ${bmp.width}×${bmp.height}"
             ),
             12.5f, StudioTheme.MUTED
         ).apply { gravity = Gravity.CENTER }
@@ -263,12 +270,23 @@ class MainActivity : AppCompatActivity() {
     private fun loadAsset(name: String): Bitmap? =
         runCatching { assets.open(name).use { BitmapFactory.decodeStream(it) } }.getOrNull()
 
+    /** Opens the in-app camera: live preview, one shutter, a photo/video switch and a lens switch. */
     private fun capturePhoto() {
-        val dir = File(cacheDir, "captures").apply { mkdirs() }
-        val file = File(dir, "capture_${System.currentTimeMillis()}.jpg")
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        cameraUri = uri
-        takePhoto.launch(uri)
+        cameraScreen?.release()
+        val screen = CameraScreen(
+            this,
+            onPhoto = { uri ->
+                cameraScreen?.release()
+                cameraScreen = null
+                loadAndEnhance(uri)
+            },
+            onVideoSaved = { uri ->
+                toast(StudioTheme.t("الفيديو اتحفظ في المعرض", "Video saved to the gallery"))
+            },
+            onClose = { showHome() }
+        )
+        cameraScreen = screen
+        setContentView(screen.view())
     }
 
     private fun loadAndEnhance(uri: Uri) {
@@ -308,6 +326,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var lightTask: LightRestorer.Task? = null
+    private var cameraScreen: CameraScreen? = null
 
     private fun decodeSampled(uri: Uri, maxPixels: Int = LightRestorer.MAX_PIXELS): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

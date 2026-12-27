@@ -22,7 +22,7 @@ class HistoryStore(private val context: Context) {
 
     fun load() {
         val sp = prefs()
-        StudioTheme.isArabic = sp.getBoolean("arabic", true)
+        StudioTheme.isArabic = true
         customApiUrl = sp.getString("api_url", "").orEmpty()
         customApiKey = sp.getString("api_key", "").orEmpty()
 

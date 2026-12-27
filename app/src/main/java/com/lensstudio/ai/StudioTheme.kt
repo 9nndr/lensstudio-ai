@@ -15,7 +15,13 @@ object StudioTheme {
     val ACCENT = Color.parseColor("#d3f36b")
     val ON_ACCENT = Color.parseColor("#171b10")
 
+    /**
+     * The interface is Arabic only. Every string a person reads goes through [t]; the English text
+     * stays in the source as a reference for whoever maintains the code and is never shown.
+     * Anything functional - keys, endpoints, model names, file extensions, permission names - is
+     * never routed through here and stays exactly as the code needs it.
+     */
     var isArabic: Boolean = true
 
-    fun t(ar: String, en: String): String = if (isArabic) ar else en
+    fun t(ar: String, en: String): String = ar
 }

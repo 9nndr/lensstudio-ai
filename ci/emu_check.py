@@ -93,7 +93,7 @@ def tap(node):
 
 def status_text(nodes):
     for n in nodes:
-        if re.search(r"Enhanced \(|تم التحسين|معاينة سريعة|Quick preview|Enhancing|جاري التحسين|تم \(|Done \(", n["text"]):
+        if re.search(r"تم في|Enhanced \(|اسحب للمقارنة|Drag to compare|جاري التحسين|Enhancing", n["text"]):
             return n["text"]
     return ""
 
@@ -115,8 +115,11 @@ def main():
     adb("logcat", "-c")
 
     # A real photo for the picker path, indexed in both the Downloads and Pictures roots.
-    adb("push", "ci/sample.jpg", "/sdcard/Download/sample.jpg", check=True)
-    adb("push", "ci/sample.jpg", "/sdcard/Pictures/sample.jpg", check=True)
+    for dest in ("/sdcard/Download/sample.jpg", "/sdcard/Pictures/sample.jpg"):
+        try:
+            adb("push", "ci/sample.jpg", dest)
+        except Exception as e:
+            print("push failed (non-fatal):", dest, e)
     for p in ("/sdcard/Download/sample.jpg", "/sdcard/Pictures/sample.jpg"):
         adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
             "-d", f"file://{p}")
@@ -142,6 +145,53 @@ def main():
     if not results["steps"]["home_renders"]:
         results["fatal"].append("home screen did not render the LensStudio AI header")
     results["steps"]["hero_present"] = bool(texts)
+
+    print("== camera: lens switch and one shot per lens")
+    for perm in ("android.permission.CAMERA", "android.permission.RECORD_AUDIO"):
+        adb("shell", "pm", "grant", PKG, perm)
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACT)
+    time.sleep(5)
+    nodes = ui_nodes()
+    cam = find(nodes, r"التقط صورة|Take a photo", prefer_pkg=PKG)
+    if cam is None:
+        results["warnings"].append("camera button not found on the home screen")
+    else:
+        tap(cam)
+        time.sleep(7)
+        nodes = ui_nodes()
+        lens = find(nodes, r"^lens$", prefer_pkg=PKG)
+        shutter = find(nodes, r"^shutter$", prefer_pkg=PKG)
+        results["steps"]["camera_opened"] = lens is not None and shutter is not None
+        if lens is None or shutter is None:
+            results["warnings"].append("the camera screen did not expose the lens switch and the shutter")
+            shot(f"api{API}_06_camera_missing.png")
+        else:
+            results["steps"]["lens_default"] = lens["text"]
+            shot(f"api{API}_06_camera_back.png")
+            tap(lens)
+            time.sleep(5)
+            nodes = ui_nodes()
+            lens2 = find(nodes, r"^lens$", prefer_pkg=PKG)
+            results["steps"]["lens_after_switch"] = lens2["text"] if lens2 else None
+            results["steps"]["lens_switched"] = bool(lens2) and lens2["text"] != lens["text"]
+            if not results["steps"]["lens_switched"]:
+                results["warnings"].append("the lens switch did not change the active lens label")
+            shot(f"api{API}_07_camera_front.png")
+            shutter = find(nodes, r"^shutter$", prefer_pkg=PKG)
+            if shutter is not None:
+                tap(shutter)
+                reached = False
+                for _ in range(40):
+                    time.sleep(1.5)
+                    nodes = ui_nodes()
+                    if any(("النتيجة" in n["text"]) or ("Result" in n["text"]) for n in nodes if n["pkg"] == PKG):
+                        reached = True
+                        break
+                results["steps"]["photo_from_front_reached_result"] = reached
+                if not reached:
+                    results["fatal"].append("a photo taken with the front lens never reached the result screen")
+                shot(f"api{API}_08_after_front_shot.png")
 
     print("== deterministic result-screen check")
     adb("shell", "am", "force-stop", PKG)
