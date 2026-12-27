@@ -17,7 +17,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -60,15 +59,6 @@ class CameraScreen(
     private var useFront = false
     private var videoMode = false
     private var provider: ProcessCameraProvider? = null
-
-    private val requestPermission = activity.registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) bind() else {
-            Toast.makeText(activity, StudioTheme.t("محتاج إذن الكاميرا", "Camera permission needed"), Toast.LENGTH_SHORT).show()
-            onClose()
-        }
-    }
 
     fun view(): View {
         val root = FrameLayout(activity).apply { setBackgroundColor(StudioTheme.BG) }
@@ -130,7 +120,9 @@ class CameraScreen(
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermission.launch(Manifest.permission.CAMERA)
+            androidx.core.app.ActivityCompat.requestPermissions(
+                activity, arrayOf(Manifest.permission.CAMERA), 71
+            )
         } else {
             bind()
         }
@@ -240,7 +232,10 @@ class CameraScreen(
         if (ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            requestAudio.launch(Manifest.permission.RECORD_AUDIO)
+            androidx.core.app.ActivityCompat.requestPermissions(
+                activity, arrayOf(Manifest.permission.RECORD_AUDIO), 72
+            )
+            Toast.makeText(activity, StudioTheme.t("دوس سجّل تاني بعد الإذن", "Tap record again after the permission"), Toast.LENGTH_SHORT).show()
             return
         }
         val name = "LensStudio_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
@@ -270,13 +265,6 @@ class CameraScreen(
                 }
             }
         shutter.text = StudioTheme.t("إيقاف", "Stop")
-    }
-
-    private val requestAudio = activity.registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) toggleRecording()
-        else Toast.makeText(activity, StudioTheme.t("الفيديو من غير صوت", "Recording without sound"), Toast.LENGTH_SHORT).show()
     }
 
     fun release() {
